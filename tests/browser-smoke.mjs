@@ -1568,7 +1568,7 @@ async function runAggregateModuleFlow() {
     assert.equal(await evaluate("document.querySelector('#aggregateActions button').textContent"), '继续核验剩余 5 条');
     await evaluate("document.querySelector('#aggregateActions button').click()");
     await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button') === null");
-    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('refresh=1'));
+    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('resume=1'));
     assert.equal(await evaluate("document.getElementById('aggregateSummary').textContent.includes('待核验')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
 
@@ -2098,7 +2098,7 @@ async function runCompleteResourceVisibilityFlow() {
     assert.equal(await evaluate("[...document.querySelectorAll('#quarkUrlList .link-item')].at(-1)?.dataset.linkUrl"), pinnedUrl);
     assert.match(await evaluate(invalidButton + ".closest('li').textContent"), /已标记失效/);
     assert.equal(await evaluate('document.activeElement === ' + invalidButton), true);
-    assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('iplay_invalid_links'))"), ['large-99']);
+    assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('iplay_invalid_links')).map(key => JSON.parse(key)[0])"), ['large-99']);
     await evaluate(invalidButton + '.click()');
     await waitFor(firstUrl + " === " + JSON.stringify(pinnedUrl));
     assert.equal(await evaluate(invalidButton + ".getAttribute('aria-pressed')"), 'false');

@@ -64,7 +64,7 @@ test('the aggregate module is its own verified section inside the resources, wir
     assert.ok(html.indexOf('id="aggregatePanel"') > html.indexOf('id="wpzysResourceList"')
         && html.indexOf('id="aggregatePanel"') < html.indexOf('</section>', html.indexOf('id="aggregateActions"')));
     assert.match(main, /const RESOURCE_LIST_IDS = \[[^\]]*'aggregateList'\]/, 'numbering, opened marks, stars and the filter apply to it');
-    assert.match(main, /ResourceAPI\.aggregate\(query, searchOptions, \{ refresh, identity \}\)/);
+    assert.match(main, /ResourceAPI\.aggregate\(query, searchOptions, \{ refresh, resume, identity \}\)/);
     assert.match(main, /void loadAggregate\(candidate, searchId, searchOptions, loadId\)/);
     assert.match(main, /tags: aggregateTags/);
     assert.match(css, /\.res-agg \{ --res-accent: oklch\(/);

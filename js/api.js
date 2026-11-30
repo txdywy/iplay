@@ -1,7 +1,7 @@
 /**
  * API 请求封装 - Cloudflare Worker 版本
  */
-import { RELEASE_VERSION } from './release.js?v=1.0.85';
+import { RELEASE_VERSION } from './release.js?v=1.0.86';
 
 const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
     ? 'http://localhost:8787'
@@ -254,13 +254,13 @@ export const ResourceAPI = {
     },
 
     // Quark shares from a public search index, verified on Quark itself.
-    async aggregate(query, options = {}, { refresh = false, identity = null } = {}) {
+    async aggregate(query, options = {}, { refresh = false, resume = false, identity = null } = {}) {
         const identityParams = identity ? [
             `&id=${encodeURIComponent(identity.mediaId)}`,
             `&type=${encodeURIComponent(identity.mediaType)}`,
             `&year=${encodeURIComponent(identity.year || '')}`
         ].join('') : '';
-        return fetchWithTimeout(`${API_BASE}/api/resource/aggregate?q=${encodeURIComponent(query)}${identityParams}${refresh ? '&refresh=1' : ''}&${RELEASE_PARAM}`,
+        return fetchWithTimeout(`${API_BASE}/api/resource/aggregate?q=${encodeURIComponent(query)}${identityParams}${refresh ? '&refresh=1' : resume ? '&resume=1' : ''}&${RELEASE_PARAM}`,
             { ...options, cache: 'no-store' }, RESOURCE_AGGREGATE_TIMEOUT_MS);
     },
 

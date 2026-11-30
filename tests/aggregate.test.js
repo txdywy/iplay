@@ -56,7 +56,7 @@ function mockWorld(t, { pansou, pansousuo, shares = {}, pansouFailures = 0 }) {
             if (!share) return Response.json({ code: 41011 }, { status: 400 });
             if (share.limit) calls.limitReached = true;
             if (calls.limitReached) throw new Error('Too many subrequests.');
-            if (share.throws) throw new Error('network down');
+            if (share.throws || (passcode && passcode === share.busyCode)) throw new Error('network down');
             if (share.throwsOnce && calls.token.filter(call => call.id === id).length === 1) throw new Error('timed out once');
             if (share.passcode && passcode !== share.passcode) return Response.json({ code: 41008 }, { status: 400 });
             if (share.code) return Response.json({ code: share.code }, { status: 400 });
@@ -637,4 +637,47 @@ test('aggregate checks neither read nor write the per-share cache', async t => {
     await (await aggregate(world)).json();
     await world.flush();
     assert.ok(!seen.some(url => url.includes('quark-share-')), seen.join(' '));
+});
+
+test('continuing aggregate verification preserves confirmed shares and advances beyond the first budget', async t => {
+    const items = Array.from({ length: 22 }, (_, i) => post(`next-${i}`, '测试剧 (2023)'));
+    const shares = Object.fromEntries(items.map((_, i) => [`next-${i}`, { entries: ['测试剧.mkv'] }]));
+    const world = mockWorld(t, { pansou: items, shares });
+    const first = await (await aggregate(world)).json();
+    const checked = new Set(world.calls.token.map(call => call.id));
+    assert.ok(first.meta.unchecked > 0);
+    world.calls.token.length = 0;
+    const next = await (await aggregate(world, '测试剧', { extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.equal(next.meta.unchecked, 0);
+    assert.equal(next.results.length, 22);
+    assert.ok(world.calls.token.every(call => !checked.has(call.id)));
+    assert.equal(world.calls.pansou.length, 1);
+    assert.equal(next.state, undefined);
+});
+
+test('ordinary words in a film title do not hide it as a novel', async t => {
+    const world = mockWorld(t, { pansou: [post('movie', '小说家的电影 (2022) 韩语中字')],
+        shares: { movie: { title: '小说家的电影', entries: ['小说家的电影.mkv'] } } });
+    const result = await (await aggregate(world, '小说家的电影', { extra: '&id=1&type=movie&year=2022' })).json();
+    assert.equal(result.results[0].status, 'available');
+});
+
+test('a temporarily unconfirmed alternate stays retryable after the primary code is rejected', async t => {
+    const shares = { protected: { passcode: 'good', busyCode: 'good', entries: ['测试片.mkv'] } };
+    const world = mockWorld(t, {
+        pansou: [post('protected', '测试片 (2023)', { password: 'good' })],
+        pansousuo: [indexed('protected', '测试片 (2023)', { access_code: 'bad1' })], shares
+    });
+    const options = { env: { PANSOUSUO_SEARCH: '1' }, extra: '&id=1&type=movie&year=2023' };
+    const result = await (await aggregate(world, '测试片', options)).json();
+    assert.equal(result.meta.unknown, 1);
+    assert.equal(result.results[0].password, 'good');
+
+    delete shares.protected.busyCode;
+    world.calls.token.length = 0;
+    const resumed = await (await aggregate(world, '测试片', {
+        env: { ...options.env, QUARK_PASSCODE_ATTEMPTS: testQuarkAttempts(t) }, extra: `${options.extra}&resume=1`
+    })).json();
+    assert.equal(resumed.results[0].status, 'available');
+    assert.deepEqual(world.calls.token.map(call => call.passcode), ['', 'good']);
 });

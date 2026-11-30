@@ -197,6 +197,7 @@ export default {
                     ctx,
                     {
                         refresh: url.searchParams.get("refresh") === "1",
+                        resume: url.searchParams.get("resume") === "1",
                         id: url.searchParams.get("id"),
                         mediaType: url.searchParams.get("type"),
                         year: url.searchParams.get("year")

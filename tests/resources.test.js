@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeResourceSnapshot, mergeResourceState, newResourceUrls, rankResourceLinks, resourceQueryKey, selectResourceShares } from '../js/resources.js';
+import { mergeResourceSnapshot, mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from '../js/resources.js';
 
 const sourceA = { title: 'A', url: 'https://by669.com/a', source: 'by669' };
 const sourceB = { title: 'B', url: 'https://wpzy.org/thread-1.htm', source: 'wpzys' };
@@ -225,4 +225,16 @@ test('resource ranking combines visits, stars and validity while placing unavail
     ];
     assert.deepEqual(rankResourceLinks(posts, post => post).map(post => post.name),
         ['popular', 'starred', 'few visits', 'fresh', 'ordinary', 'invalid']);
+});
+
+test('credentials are reconciled even for a share beyond the display cap', () => {
+    const pages = [
+        page(sourceA, Array.from({ length: 100 }, (_, i) => share(`older-${i}`))),
+        page(sourceA, [share('conflict', 'AAAA')]),
+        page(sourceB, [share('conflict', 'BBBB')])
+    ];
+    assert.equal(selectResourceShares(pages, []).length, 100);
+    const conflict = reconcileResourceShares(pages).find(item => item.url.endsWith('/conflict'));
+    assert.equal(conflict.passwordConflict, true);
+    assert.equal(conflict.password, undefined);
 });
