@@ -64,7 +64,7 @@ function legacyPages(result, previous) {
     return [...pages.values()];
 }
 
-function combineShares(pages, preferredUrls) {
+function combineShares(pages, preferredUrls, limit = MAX_QUARK_LINKS) {
     const byUrl = new Map();
     for (const page of pages) {
         for (const item of asArray(page.quarkUrls)) {
@@ -72,7 +72,7 @@ function combineShares(pages, preferredUrls) {
             if (!byUrl.has(item.url)) {
                 // Reserve space for prioritized links even when the retained
                 // pages already contain a full list.
-                if (!preferredUrls.delete(item.url) && byUrl.size + preferredUrls.size >= MAX_QUARK_LINKS) continue;
+                if (!preferredUrls.delete(item.url) && byUrl.size + preferredUrls.size >= limit) continue;
                 byUrl.set(item.url, { known: null, unknown: [], first: null });
             }
             const evidence = byUrl.get(item.url);
@@ -162,6 +162,10 @@ export function mergeResourceState(previous, incoming, starredUrls = null) {
         preferredScanUrls,
         result: { ...incoming, ...lists, quarkUrls: selectResourceShares(evidencePages, preferredScanUrls, starredUrls) }
     };
+}
+
+export function reconcileResourceShares(pages) {
+    return combineShares(pages, new Set(), Infinity);
 }
 
 export function selectResourceShares(pages, preferredScanUrls, starredUrls) {

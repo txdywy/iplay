@@ -177,7 +177,13 @@ async function fetchPansou(base, query, sources, deadline) {
 
 // Keeps shares whose own title names this work (and year) and removes
 // duplicates; the newest posts come first because they are likelier to live.
-function selectCandidates(items, matchesTitle, { year, mediaType }) {
+function nonVideoCheck(names) {
+    const normalizedNames = names.map(name => name.normalize('NFKC').toLowerCase());
+    return title => NON_VIDEO_PATTERN.test(normalizedNames.reduce(
+        (text, name) => name ? text.replaceAll(name, '') : text, title.normalize('NFKC').toLowerCase()));
+}
+
+function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) {
     const byId = new Map();
     for (const item of items) {
         if (!isObject(item)) continue;
@@ -191,7 +197,7 @@ function selectCandidates(items, matchesTitle, { year, mediaType }) {
         const yearEvidence = fromPansousuo && item.year ? `${note}\n${item.year}` : note;
         if (!matchesTitle(note) || !resourceTitleHasYear(yearEvidence, year, mediaType)) continue;
         const title = cleanText(note.split(/\r?\n/).find(line => line.trim()) || note, MAX_TITLE_LENGTH);
-        if (NON_VIDEO_PATTERN.test(title)) continue;
+        if (isNonVideo(title)) continue;
         const id = parsed.url.slice(parsed.url.lastIndexOf('/') + 1);
         const listed = typeof item.password === 'string' ? item.password.trim() : '';
         const password = fromPansousuo
@@ -237,23 +243,35 @@ function selectCandidates(items, matchesTitle, { year, mediaType }) {
 
 const STATUS_RANK = { available: 0, unknown: 1, passcode_required: 2 };
 
-async function verifyCandidates(candidates, ctx, deadline, attempts) {
+async function verifyCandidates(candidates, ctx, deadline, attempts, previous) {
     const budget = { remaining: QUARK_REQUEST_BUDGET };
-    const checked = new Map();
+    const checked = new Map(previous);
+    const pending = candidates.filter(({ id }) => !checked.has(id));
+    const retries = candidates.filter(({ id }) => checked.has(id)
+        && (checked.get(id).status === undefined || checked.get(id).contentPending));
     const check = async candidate => {
         const probe = passcode => probeQuarkShare(candidate.id, ctx, {
             passcode, listing: true, attempts, budget, timeoutMs: QUARK_CHECK_TIMEOUT_MS, deadline, cache: false
         });
+        const previousCredential = checked.get(candidate.id)?.credential;
+        if (previousCredential && previousCredential.password === candidate.alternate?.password) {
+            return { ...await probe(previousCredential.password), credential: candidate.alternate };
+        }
         const result = await probe(candidate.credential?.password);
-        if (result.status !== 'passcode_mismatch' || !candidate.alternate || budget.remaining <= 0 || isDeadlineExpired(deadline)) return result;
-        const alternate = await probe(candidate.alternate.password);
-        return alternate.passcodeVerified ? { ...alternate, credential: candidate.alternate } : result;
+        if (result.status !== 'passcode_mismatch' || !candidate.alternate) return result;
+        const alternate = budget.remaining <= 0 || isDeadlineExpired(deadline)
+            ? { failure: 'budget' } : await probe(candidate.alternate.password);
+        if (alternate.passcodeVerified) return { ...alternate, credential: candidate.alternate };
+        if (alternate.status === undefined || alternate.status === 'passcode_required') {
+            return { failure: alternate.failure, credential: candidate.alternate };
+        }
+        return alternate.status === 'passcode_mismatch' ? result : alternate;
     };
-    await forEachWithConcurrency(candidates, CHECK_CONCURRENCY, async candidate => {
+    await forEachWithConcurrency([...pending, ...retries], CHECK_CONCURRENCY, async candidate => {
         if (isDeadlineExpired(deadline) || budget.remaining <= 0) return;
         const result = await check(candidate);
         // A check cut short by the budget is not evidence about the share.
-        if (result.status !== undefined || budget.remaining > 0) checked.set(candidate.id, result);
+        if (result.status !== undefined || (!checked.has(candidate.id) && budget.remaining > 0)) checked.set(candidate.id, result);
     });
     // Quark answers a share now and then with a timeout or a limit. One more
     // pass, with whatever budget is left, settles most of those. When most of
@@ -284,13 +302,13 @@ function contentNamesWork(result, matchesTitle, { year, mediaType }) {
 // A share is not the work when its own title says so, or when everything in
 // it is a book or soundtrack. A stray readme or poster beside the episodes
 // does not make it one.
-function isNonVideoShare(result) {
-    if (result.shareTitle && NON_VIDEO_PATTERN.test(result.shareTitle)) return true;
+function isNonVideoShare(result, isNonVideo) {
+    if (result.shareTitle && isNonVideo(result.shareTitle)) return true;
     const entries = result.entries || [];
-    return entries.length > 0 && entries.every(entry => NON_VIDEO_PATTERN.test(entry.name));
+    return entries.length > 0 && entries.every(entry => isNonVideo(entry.name));
 }
 
-function buildResponse(candidates, checked, { found, matched, providers }, matchesTitle, identity) {
+function buildResponse(candidates, checked, { found, matched, providers }, matchesTitle, identity, isNonVideo) {
     const results = [];
     const hidden = {};
     // Why the checks left unconfirmed came out that way, counted by reason.
@@ -312,7 +330,7 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
             hidden.empty = (hidden.empty || 0) + 1;
             continue;
         }
-        if (status === 'available' && isNonVideoShare(result)) {
+        if (status === 'available' && isNonVideoShare(result, isNonVideo)) {
             hidden.not_video = (hidden.not_video || 0) + 1;
             continue;
         }
@@ -365,7 +383,7 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
 
 // `cacheOnly` answers 410 instead of searching (paging a result already shown);
 // `timeoutMs` lets a caller with less time, such as the Telegram bot, shorten the deadline.
-export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = false, cacheOnly = false, timeoutMs = TOTAL_TIMEOUT_MS, id = null, mediaType = null, year = null } = {}) {
+export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = false, resume = false, cacheOnly = false, timeoutMs = TOTAL_TIMEOUT_MS, id = null, mediaType = null, year = null } = {}) {
     const request = validateResourceRequest(rawQuery, id, mediaType, year);
     if (request.error) return request.error;
     const { query, identity } = request;
@@ -376,60 +394,71 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
         return jsonResponse({ enabled: false, results: [], meta: {} }, 200, { 'Cache-Control': 'no-store' });
     }
     const sources = getPansouSources(env);
-    const cacheKey = new Request(`https://aggregate-search-v2-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
+    const cacheKey = new Request(`https://aggregate-search-v3-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
     const cached = refresh ? null : await serveCachedJson(cacheKey);
-    if (cacheOnly && !cached) {
+    const snapshot = await cached?.json().catch(() => null);
+    if (cacheOnly && !snapshot) {
         return jsonResponse({ error: '聚合结果已过期，请重新搜索。' }, 410, { 'Cache-Control': 'no-store' });
     }
-    const response = cached || await withInFlight(ctx, `aggregate:${cacheKey.url}:${refresh ? 'refresh' : ''}`, async () => {
+    if (snapshot && (cacheOnly || !resume)) {
+        return jsonResponse(snapshot.body, 200, { 'Cache-Control': 'no-store' });
+    }
+    const response = await withInFlight(ctx, `aggregate:${cacheKey.url}:${refresh ? 'refresh' : resume ? 'resume' : ''}`, async () => {
         try {
             const deadline = createDeadline(Math.min(timeoutMs, TOTAL_TIMEOUT_MS));
-            const indexes = {
-                ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, query, sources, deadline) } } : {}),
-                ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(query, deadline) } } : {})
-            };
-            // The alias lookup is bounded and cached; it must not delay the search.
-            const aliasesTask = getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
-            const indexesResult = await Promise.all(Object.entries(indexes).map(async ([name, index]) => {
-                // An index counts as down after two different searches failed
-                // within the window, so one hard query cannot block everyone.
-                const downKey = new Request(`https://aggregate-index-down-v3.local/?base=${encodeURIComponent(index.key)}`);
-                const failures = await readIndexFailures(downKey);
-                if (!refresh && failures.length >= INDEX_DOWN_QUERIES) return { name, status: 'cooldown' };
-                try {
-                    return { name, status: 'ok', items: await index.fetch() };
-                } catch (error) {
-                    const failedAt = Date.now();
-                    const canonical = query.normalize('NFKC').trim().toLowerCase();
-                    const recent = await readIndexFailures(downKey);
-                    const failedQueries = recent.filter(item => item.query !== canonical);
-                    failedQueries.push({ query: canonical, at: failedAt });
-                    cacheJson(ctx, downKey, { failures: failedQueries.slice(-INDEX_DOWN_QUERIES * 2) }, INDEX_DOWN_SECONDS);
-                    logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error) });
-                    return { name, status: 'failed', error };
+            let state = snapshot?.state;
+            if (!state) {
+                const indexes = {
+                    ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, query, sources, deadline) } } : {}),
+                    ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(query, deadline) } } : {})
+                };
+                // The alias lookup is bounded and cached; it must not delay the search.
+                const aliasesTask = getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
+                const indexesResult = await Promise.all(Object.entries(indexes).map(async ([name, index]) => {
+                    // An index counts as down after two different searches failed
+                    // within the window, so one hard query cannot block everyone.
+                    const downKey = new Request(`https://aggregate-index-down-v3.local/?base=${encodeURIComponent(index.key)}`);
+                    const failures = await readIndexFailures(downKey);
+                    if (!refresh && !resume && failures.length >= INDEX_DOWN_QUERIES) return { name, status: 'cooldown' };
+                    try {
+                        return { name, status: 'ok', items: await index.fetch() };
+                    } catch (error) {
+                        const failedAt = Date.now();
+                        const canonical = query.normalize('NFKC').trim().toLowerCase();
+                        const recent = await readIndexFailures(downKey);
+                        const failedQueries = recent.filter(item => item.query !== canonical);
+                        failedQueries.push({ query: canonical, at: failedAt });
+                        cacheJson(ctx, downKey, { failures: failedQueries.slice(-INDEX_DOWN_QUERIES * 2) }, INDEX_DOWN_SECONDS);
+                        logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error) });
+                        return { name, status: 'failed', error };
+                    }
+                }));
+                const successful = indexesResult.filter(index => index.status === 'ok');
+                if (!successful.length) {
+                    if (indexesResult.every(index => index.status === 'cooldown')) {
+                        return jsonResponse({ error: '聚合源刚刚没有响应，请稍后重试。' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '60' });
+                    }
+                    throw indexesResult.find(index => index.error).error;
                 }
-            }));
-            const successful = indexesResult.filter(index => index.status === 'ok');
-            if (!successful.length) {
-                if (indexesResult.every(index => index.status === 'cooldown')) {
-                    return jsonResponse({ error: '聚合源刚刚没有响应，请稍后重试。' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '60' });
-                }
-                throw indexesResult.find(index => index.error).error;
+                const providers = Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }]));
+                const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
+                const aliases = await aliasesTask;
+                const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
+                const candidates = selectCandidates(items, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
+                const found = successful.reduce((sum, index) => sum + index.items.length, 0);
+                state = { candidates, providers, found, aliases };
             }
-            const providers = Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }]));
-            const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
-            const aliases = await aliasesTask;
+            const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-            const candidates = selectCandidates(items, matchesTitle, identity);
-            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS);
-            const found = successful.reduce((sum, index) => sum + index.items.length, 0);
-            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity);
+            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked);
+            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
             const partial = body.meta.unknown > 0 || body.meta.contentPending > 0 || body.meta.unchecked > 0 || found < THIN_INDEX_RESPONSE
-                || successful.length < indexesResult.length;
+                || Object.values(providers).some(provider => provider.status !== 'ok');
             if (body.meta.checkFailures) logEvent('warn', 'aggregate_checks_inconclusive', { reasons: body.meta.checkFailures, candidates: candidates.length });
             const seconds = partial ? CACHE_SECONDS_PARTIAL : CACHE_SECONDS_VERIFIED;
             body.meta.cacheExpiresAt = Date.now() + seconds * 1000;
-            return cacheJson(ctx, cacheKey, body, seconds);
+            cacheJson(ctx, cacheKey, { body, state: { ...state, checked: [...checked] } }, seconds);
+            return jsonResponse(body);
         } catch (error) {
             logEvent('warn', 'aggregate_search_failed', { error: logErrorMessage(error) });
             return errorResponse(error, 502);

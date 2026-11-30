@@ -430,15 +430,15 @@ function createChat(env, message, { replyTo = null } = {}) {
         chatId,
         target,
         reply,
-        send: (text, markup = null) => callTelegram(env, "sendMessage", {
+        send: (text, markup = null, timeoutMs) => callTelegram(env, "sendMessage", {
             ...target,
             ...reply,
             text: truncate(text, MESSAGE_LIMIT),
             parse_mode: "HTML",
             link_preview_options: { is_disabled: true },
             ...(markup ? { reply_markup: markup } : {})
-        }),
-        edit: async (messageId, text, markup = null) => {
+        }, timeoutMs, timeoutMs === undefined),
+        edit: async (messageId, text, markup = null, timeoutMs) => {
             try {
                 return await callTelegram(env, "editMessageText", {
                     chat_id: chatId,
@@ -447,7 +447,7 @@ function createChat(env, message, { replyTo = null } = {}) {
                     parse_mode: "HTML",
                     link_preview_options: { is_disabled: true },
                     ...(markup ? { reply_markup: markup } : {})
-                });
+                }, timeoutMs, timeoutMs === undefined);
             } catch (error) {
                 if (isUnchangedMessageError(error)) return null;
                 throw error;
@@ -550,6 +550,7 @@ async function handleTextMessage(message, env, ctx) {
 }
 
 async function handleCallbackQuery(query, env, ctx) {
+    const startedAt = Date.now();
     const userId = query.from?.id;
     const message = query.message;
     const data = typeof query.data === "string" ? query.data : "";
@@ -566,7 +567,7 @@ async function handleCallbackQuery(query, env, ctx) {
     const editableId = typeof message.text === "string" ? message.message_id : null;
     // Opening or rescanning resources runs a scan and counts against the
     // resource limit; paging a scanned list ("r", "rp") reads its cache.
-    const isScan = action === "ro" || action === "rf" || action === "go" || action === "gf";
+    const isScan = action === "ro" || action === "rf" || action === "go" || action === "gf" || action === "gc";
 
     const limit = await enforceLimits(env, userId, isScan ? "resource" : "search");
     if (limit === "unauthorized") return answer("仅限授权用户使用", true);
@@ -595,13 +596,16 @@ async function handleCallbackQuery(query, env, ctx) {
                 return await showPostPage(chat, env, ctx, editableId, args);
             case "go":
                 await answer("正在聚合搜索并逐条核验，通常需要 10–20 秒…");
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: null });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: null, startedAt });
+            case "gc":
+                await answer("正在继续核验…");
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, resume: true, startedAt });
             case "gf":
                 await answer("正在重新搜索并核验…");
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, startedAt });
             case "g":
                 await answer();
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true, startedAt });
             case "w":
                 await answer();
                 return await sendSynopsis(chat, env, ctx, args[0], args[1]);
@@ -1029,7 +1033,7 @@ export function buildAggregatePage(detail, data, page) {
     const markup = keyboard([
         ...copyRows,
         paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next)),
-        [button(more ? "🔄 继续核验" : "🔄 重新搜索", "gf", detail.mediaType, detail.id),
+        [button(more ? "🔄 继续核验" : "🔄 重新搜索", more ? "gc" : "gf", detail.mediaType, detail.id),
             button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]
     ]);
     return { text: lines.join("\n"), markup };
@@ -1040,22 +1044,32 @@ function aggregateRetryKeyboard(detail) {
 }
 
 // Opened from a card it posts a message; paging and re-checks edit that message.
-async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false } = {}) {
+async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, resume = false, cacheOnly = false, startedAt = Date.now() } = {}) {
     const detail = await getDetail(env, ctx, mediaType, id);
     const header = resourceHeader(detail, "聚合搜索（已核验）");
     const retryMarkup = aggregateRetryKeyboard(detail);
     let targetId = messageId;
     if (!targetId && !cacheOnly) {
-        const placeholder = await chat.send(`${header}\n\n⏳ 正在聚合搜索并逐条到夸克核验，通常需要 10–20 秒…`, retryMarkup);
+        const placeholder = await chat.send(`${header}\n\n⏳ 正在聚合搜索并逐条到夸克核验，通常需要 10–20 秒…`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS).catch(() => null);
         targetId = placeholder?.message_id ?? null;
-    } else if (refresh) {
-        await chat.edit(targetId, `${header}\n\n⏳ 正在重新搜索并核验…`, retryMarkup).catch(() => null);
+    } else if (refresh || resume) {
+        const progress = resume ? "正在继续核验…" : "正在重新搜索并核验…";
+        await chat.edit(targetId, `${header}\n\n⏳ ${progress}`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS).catch(() => null);
     }
-    const show = (text, markup) => (targetId ? chat.edit(targetId, text, markup) : chat.send(text, markup));
+    const show = (text, markup) => {
+        const remaining = 29_000 - (Date.now() - startedAt);
+        if (remaining <= 0) return null;
+        const timeout = Math.min(TELEGRAM_QUICK_TIMEOUT_MS, remaining);
+        const reply = targetId ? chat.edit(targetId, text, markup, timeout) : chat.send(text, markup, timeout);
+        return reply.catch(error => logEvent("warn", "telegram_aggregate_reply_failed", { error: logErrorMessage(error) }));
+    };
 
     try {
+        // Leave the final Telegram edit time inside the webhook's background lifetime.
+        const remaining = 24_000 - (Date.now() - startedAt);
+        if (remaining <= 0 && !cacheOnly) return show(`${header}\n\n搜索等待过久，请重试。`, retryMarkup);
         const response = await handleAggregateSearch(detailTitle(detail), env, ctx, {
-            refresh, cacheOnly, timeoutMs: AGGREGATE_BOT_TIMEOUT_MS,
+            refresh, resume, cacheOnly, timeoutMs: Math.max(1, Math.min(AGGREGATE_BOT_TIMEOUT_MS, remaining)),
             id: String(detail.id), mediaType: detail.mediaType, year: detail.year ? String(detail.year) : null
         });
         if (response.status === 410) {

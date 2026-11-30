@@ -568,7 +568,7 @@ test('a passcode that Quark accepts is shown as verified and can be copied', () 
     assert.ok(!text.includes('javascript:'), 'only http(s) links are shown');
     const copy = markup.inline_keyboard.flat().filter(entry => entry.copy_text);
     assert.deepEqual(copy.map(entry => entry.copy_text.text), ['Ab12']);
-    assert.ok(allCallbackData(markup).includes('gf|tv|106841'), 'unchecked shares offer to continue checking');
+    assert.ok(allCallbackData(markup).includes('gc|tv|106841'), 'unchecked shares offer to continue checking');
     for (const data of allCallbackData(markup)) assert.ok(new globalThis.TextEncoder().encode(data).length <= 64);
 });
 

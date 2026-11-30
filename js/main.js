@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.85';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.86';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.85';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.85';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.85';
-import { RELEASE_VERSION } from './release.js?v=1.0.85';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.85';
+} from './scorer.js?v=1.0.86';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.86';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.86';
+import { RELEASE_VERSION } from './release.js?v=1.0.86';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.86';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.85';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.85';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.85';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.85';
+} from './match.js?v=1.0.86';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.86';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.86';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.86';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -1433,7 +1433,17 @@ const resourceHistory = createResourceHistory(() => window.localStorage);
 let openedLinks = resourceHistory.syncOpens().marks;
 let starredLinks = resourceHistory.syncStars();
 let invalidLinks = resourceHistory.syncInvalid();
-const resourceValidityKey = url => quarkShareId(url) || url;
+function resourceValidityKey(item) {
+    const id = quarkShareId(item.url);
+    return id ? JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]) : item.url;
+}
+
+function invalidResourceKey(item) {
+    const key = resourceValidityKey(item);
+    const legacy = quarkShareId(item.url);
+    if (invalidLinks.has(key)) return key;
+    return invalidLinks.has(legacy) ? legacy : null;
+}
 
 function withResourceStorageLock(key, update) {
     const locks = window.navigator.locks;
@@ -1526,7 +1536,7 @@ function quarkCheckKey({ id, password }) {
     return JSON.stringify([id, password || '']);
 }
 
-function checkQuarkRows(rows, signal) {
+function checkQuarkRows(rows, signal, allowNewChecks = true) {
     if (!rows.length || !signal || signal.aborted) return;
     let verification = quarkChecksBySignal.get(signal);
     if (!verification) {
@@ -1534,8 +1544,12 @@ function checkQuarkRows(rows, signal) {
         quarkChecksBySignal.set(signal, verification);
     }
     const now = Date.now();
-    const unchecked = [...new Map(rows.map(row => [quarkCheckKey(row), row])).values()]
-        .filter(row => (verification.checks.get(quarkCheckKey(row))?.expiresAt ?? 0) <= now);
+    const unchecked = allowNewChecks ? [...new Map(rows.map(row => [quarkCheckKey(row), row])).values()]
+        .filter(row => {
+            const check = verification.checks.get(quarkCheckKey(row));
+            if (!check) return true;
+            return check.expiresAt <= now && (row.recheck ? !check.retried : !check.needsRetry);
+        }) : [];
     const batches = [];
     for (const row of unchecked) {
         let batch = batches.find(batch => batch.size < QUARK_CHECK_REQUEST_SIZE && !batch.has(row.id));
@@ -1553,11 +1567,13 @@ function checkQuarkRows(rows, signal) {
             .then(result => result, () => null);
         verification.queue = batch;
         for (const row of batchRows.values()) {
-            const check = { expiresAt: Infinity, outcome: verification.checks.get(quarkCheckKey(row))?.outcome };
+            const previous = verification.checks.get(quarkCheckKey(row))?.outcome;
+            const check = { expiresAt: Infinity, retried: Boolean(row.recheck), outcome: previous };
             check.result = batch.then(result => {
-                const outcome = describeQuarkCheck(result, row.id);
+                const latest = describeQuarkCheck(result, row.id);
+                const outcome = latest.status === 'unknown' && previous?.status === 'available' ? previous : latest;
                 check.outcome = outcome;
-                check.needsRetry = outcome.status === 'unknown' || (Array.isArray(result?.contentPending) && result.contentPending.includes(row.id));
+                check.needsRetry = latest.status === 'unknown' || (Array.isArray(result?.contentPending) && result.contentPending.includes(row.id));
                 check.expiresAt = Date.now() + (check.needsRetry ? QUARK_CHECK_RETRY_MS : QUARK_CHECK_TTL_MS);
                 return outcome;
             });
@@ -1566,11 +1582,15 @@ function checkQuarkRows(rows, signal) {
     }
     for (const row of rows) {
         const check = verification.checks.get(quarkCheckKey(row));
+        if (!check) {
+            row.badge.textContent = '暂未检查';
+            continue;
+        }
         void check.result.then(outcome => {
             if (signal.aborted || !row.badge.isConnected) return;
             paintQuarkBadge(row.badge, outcome);
             scheduleResourceRanking(row.badge.closest('.link-list'));
-            if (check.needsRetry && !row.recheck) scheduleQuarkRecheck(verification, row, signal);
+            if (check.needsRetry && !check.retried) scheduleQuarkRecheck(verification, row, signal);
         });
     }
 }
@@ -1710,7 +1730,7 @@ function rankedResourceItems(items, { probeSignal, newUrls }) {
         const id = quarkShareId(item.url);
         const checked = id && checks?.get(quarkCheckKey({ id, password: formatQuarkCopyText(item) }))?.outcome?.status;
         const status = checked || item.status;
-        const unavailable = invalidLinks.has(resourceValidityKey(item.url)) || QUARK_UNAVAILABLE_LABELS.has(status)
+        const unavailable = Boolean(invalidResourceKey(item)) || QUARK_UNAVAILABLE_LABELS.has(status)
             || status === 'empty' || status === 'passcode_mismatch';
         return {
             visits: openedLinks.get(item.url) || 0,
@@ -1729,12 +1749,12 @@ function scheduleResourceRanking(container) {
         pendingResourceRanks.delete(container);
         const render = linkListRenders.get(container);
         if (render && rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index])) {
-            renderLinkCards(container, render.items, render.options);
+            renderLinkCards(container, render.items, render.options, container.contains(document.activeElement), false);
         }
     });
 }
 
-function renderLinkCards(container, items, options, revealFocus = false) {
+function renderLinkCards(container, items, options, revealFocus = false, allowNewChecks = true) {
     const {
         emptyLabel, itemClass, cardClass, iconName, iconClass, metaClass, metaText, titleText,
         detailText, sourceText, actionLabel, onAction, newUrls, probeSignal, tags, initialLimit = 6
@@ -1799,7 +1819,7 @@ function renderLinkCards(container, items, options, revealFocus = false) {
     const maxItems = shownItems.length;
     const firstPageSize = Math.min(Math.max(Number(initialLimit) || 1, 1), maxItems);
 
-    const renderVisibleItems = (visibleLimit, focusTarget = null) => {
+    const renderVisibleItems = (visibleLimit, focusTarget = null, probe = true) => {
         container.dataset.expanded = String(visibleLimit > firstPageSize);
         clearNode(container);
         const frag = document.createDocumentFragment();
@@ -1833,8 +1853,9 @@ function renderLinkCards(container, items, options, revealFocus = false) {
             const title = document.createElement('div');
             title.className = 'text-sm font-semibold leading-snug text-cinema-100';
             title.textContent = titleText(item);
-            const validityKey = resourceValidityKey(item.url);
-            const markedInvalid = invalidLinks.has(validityKey);
+            const markedKey = invalidResourceKey(item);
+            const validityKey = markedKey || resourceValidityKey(item);
+            const markedInvalid = Boolean(markedKey);
             if (markedInvalid) {
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-unavailable';
@@ -2001,7 +2022,7 @@ function renderLinkCards(container, items, options, revealFocus = false) {
         }
 
         container.appendChild(frag);
-        checkQuarkRows(quarkRows, probeSignal);
+        checkQuarkRows(quarkRows, probeSignal, probe);
         if (focusTarget !== null) {
             // Move only a replaced control's existing focus. Keyboard and
             // assistive-technology users continue at the first new result;
@@ -2017,7 +2038,7 @@ function renderLinkCards(container, items, options, revealFocus = false) {
     const focusedAction = ['.link-star', '.link-invalid'].find(selector => focused?.matches(selector));
     const keepListToggle = focused?.matches('button[aria-expanded]') ? 'toggle' : null;
     const visibleLimit = wasExpanded ? maxItems : focusedAction ? firstPageSize : Math.max(firstPageSize, focusedIndex + 1);
-    renderVisibleItems(visibleLimit, keepListToggle);
+    renderVisibleItems(visibleLimit, keepListToggle, allowNewChecks);
     let focusTarget;
     if (focusedIndex >= 0 && focusedIndex < visibleLimit) {
         const row = container.children[focusedIndex];
@@ -2878,6 +2899,8 @@ function aggregateSummaryText(meta, duplicates) {
     const parts = [`聚合源返回 ${meta.found ?? 0} 条`, `标题匹配 ${meta.matched ?? 0} 条`, `通过核验 ${meta.verified ?? 0} 条`];
     if (duplicates) parts.push(`${duplicates} 条已在上方其他来源中`);
     if (meta.contentPending) parts.push(`${meta.contentPending} 条目录待读取`);
+    const failed = Object.entries(meta.providers || {}).filter(([, value]) => value.status !== 'ok');
+    if (failed.length) parts.push(`${failed.map(([name]) => name === 'pansousuo' ? '盘搜索' : 'PanSou').join('、')}暂未返回`);
     if (meta.unknown) parts.push(`${meta.unknown} 条暂未确认`);
     const hidden = AGGREGATE_HIDDEN_LABELS
         .map(([label, reasons]) => [label, reasons.reduce((sum, reason) => sum + (Number(meta.hidden?.[reason]) || 0), 0)])
@@ -2967,10 +2990,12 @@ function renderAggregate(retry) {
     renderLinkCards(els.aggregateList, items, options);
     const actions = [];
     // The public index answers with very different amounts from one call to the next.
-    if ((meta.found ?? 0) < 5 && retry) actions.push({ label: '聚合源返回偏少，重新搜索', onClick: () => retry({ refresh: true }) });
-    if (meta.unchecked > 0 && retry) actions.push({ label: `继续核验剩余 ${meta.unchecked} 条`, onClick: () => retry({ refresh: true }) });
-    if (meta.contentPending > 0 && retry) actions.push({ label: '重试读取分享目录', onClick: () => retry({ refresh: true }) });
-    if (meta.unknown > 0 && retry) actions.push({ label: `重新核验 ${meta.unknown} 条未确认`, onClick: () => retry({ refresh: true }) });
+    if (Object.values(meta.providers || {}).some(provider => provider.status !== 'ok') && retry) {
+        actions.push({ label: '重试聚合来源', onClick: () => retry({ refresh: true }) });
+    } else if ((meta.found ?? 0) < 5 && retry) actions.push({ label: '聚合源返回偏少，重新搜索', onClick: () => retry({ refresh: true }) });
+    if (meta.unchecked > 0 && retry) actions.push({ label: `继续核验剩余 ${meta.unchecked} 条`, onClick: () => retry({ resume: true }) });
+    if (meta.contentPending > 0 && retry) actions.push({ label: '重试读取分享目录', onClick: () => retry({ resume: true }) });
+    if (meta.unknown > 0 && retry) actions.push({ label: `重新核验 ${meta.unknown} 条未确认`, onClick: () => retry({ resume: true }) });
     setAggregateActions(...actions);
 }
 
@@ -2997,7 +3022,7 @@ function renderAggregateError(retry) {
     });
 }
 
-async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false } = {}) {
+async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false, resume = false } = {}) {
     if (!els.aggregatePanel || !isActiveSearch(searchId, loadId)) return;
     const query = candidate.title || candidate.originalTitle;
     const queryKey = resourceQueryKey(candidate);
@@ -3006,7 +3031,7 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
     const retry = options => loadAggregate(candidate, searchId, searchOptions, loadId, options);
     // A retry of the forum scan keeps a good result instead of searching
     // again; its retry control moves to the current request.
-    if (!refresh && aggregateState?.queryKey === queryKey && aggregateState.data) {
+    if (!refresh && !resume && aggregateState?.queryKey === queryKey && aggregateState.data) {
         aggregateState.retry = retry;
         renderAggregate(retry);
         return;
@@ -3016,7 +3041,7 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
     aggregateState = { queryKey, data: aggregateState?.queryKey === queryKey ? aggregateState.data : null, retry };
     if (!aggregateState.data) renderAggregateLoading();
     try {
-        const data = await ResourceAPI.aggregate(query, searchOptions, { refresh, identity });
+        const data = await ResourceAPI.aggregate(query, searchOptions, { refresh, resume, identity });
         if (!isNewest()) return;
         if (!data || data.enabled === false) {
             resetAggregateModule();
@@ -3052,15 +3077,16 @@ function resourcePagesFor(resourceResult) {
 // The Quark links each source's posts produced, with the reconciled passcode
 // of the combined list where the same share appears there.
 function sharesBySource(resourceResult) {
-    const combined = new Map((resourceResult.quarkUrls || []).map(item => [item.url, item]));
+    const pages = resourcePagesFor(resourceResult);
+    const combined = new Map(reconcileResourceShares(pages).map(item => [item.url, item]));
     const bySource = new Map();
-    for (const page of resourcePagesFor(resourceResult)) {
+    for (const page of pages) {
         const source = page?.source || '';
         if (!bySource.has(source)) bySource.set(source, new Map());
         const shares = bySource.get(source);
         for (const item of Array.isArray(page.quarkUrls) ? page.quarkUrls : []) {
             if (!item?.url || shares.has(item.url)) continue;
-            const { title, url, password, sourceUrl, sourceTitle } = combined.get(item.url) || item;
+            const { title, url, password, sourceUrl, sourceTitle } = combined.get(item.url);
             shares.set(url, {
                 title: title || page.title, url, ...(password ? { password } : {}),
                 sourceUrl: sourceUrl || page.url, sourceTitle: sourceTitle || page.title, _postUrl: page.url
@@ -3243,7 +3269,7 @@ async function loadResources(candidate, searchId, searchOptions, loadId, useCach
             newUrls: refreshFailed ? previous?.newUrls : previous && newResourceUrls(previous.result, merged.result, previous.pages)
         };
         for (const check of quarkChecksBySignal.get(searchOptions.signal)?.checks.values() || []) {
-            if (check.needsRetry) check.expiresAt = 0;
+            if (check.needsRetry) Object.assign(check, { expiresAt: 0, needsRetry: false, retried: false });
         }
         renderResourceResult(resourceResultState, retry, searchOptions.signal);
     } catch (error) {
