@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeResourceSnapshot, mergeResourceState, newResourceUrls, resourceQueryKey, selectResourceShares } from '../js/resources.js';
+import { mergeResourceSnapshot, mergeResourceState, newResourceUrls, rankResourceLinks, resourceQueryKey, selectResourceShares } from '../js/resources.js';
 
 const sourceA = { title: 'A', url: 'https://by669.com/a', source: 'by669' };
 const sourceB = { title: 'B', url: 'https://wpzy.org/thread-1.htm', source: 'wpzys' };
@@ -212,4 +212,17 @@ test('resource query identity includes canonical metadata as well as media ID', 
     assert.notEqual(resourceQueryKey(candidate), resourceQueryKey({ ...candidate, year: '2025' }));
     assert.notEqual(resourceQueryKey(candidate), resourceQueryKey({ ...candidate, mediaType: 'tv' }));
     assert.equal(resourceQueryKey(candidate), resourceQueryKey({ ...candidate, originalTitle: 'Unused name' }));
+});
+
+test('resource ranking combines visits, stars and validity while placing unavailable items last', () => {
+    const posts = [
+        { name: 'popular', visits: 31, validity: 'available' },
+        { name: 'starred', visits: 0, starred: true, validity: 'available' },
+        { name: 'invalid', visits: 1000, starred: true, validity: 'unavailable' },
+        { name: 'fresh', visits: 0, isNew: true },
+        { name: 'few visits', visits: 1, validity: 'available' },
+        { name: 'ordinary', visits: 0 }
+    ];
+    assert.deepEqual(rankResourceLinks(posts, post => post).map(post => post.name),
+        ['popular', 'starred', 'few visits', 'fresh', 'ordinary', 'invalid']);
 });

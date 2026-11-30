@@ -1840,7 +1840,7 @@ async function runResourceCacheAndQuarkStatusFlow() {
     await evaluate(copy + '.focus(); window.__smoke.releaseResourceRefresh()');
     await waitFor("document.querySelector('#resourcesStatus').textContent.includes('本次新增 3 条')");
     assert.equal(await evaluate('document.activeElement === ' + copy), true);
-    assert.equal(await evaluate("document.querySelector('#quarkUrlList a').href"), 'https://pan.quark.cn/s/new-cancelled');
+    await waitFor("document.querySelector('#quarkUrlList [data-link-url]')?.dataset.linkUrl === 'https://pan.quark.cn/s/protected'");
     assert.equal(await evaluate("document.querySelectorAll('#resourcesSection .link-tag-new').length"), 3);
     await waitFor("document.querySelector('#quarkUrlList .link-tag-unavailable:not([hidden])')?.textContent === '分享已取消'");
     await waitFor("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/still-present\"] .link-tag-unavailable')?.textContent === '分享已过期'");
@@ -2091,6 +2091,18 @@ async function runCompleteResourceVisibilityFlow() {
     const focusInView = "document.activeElement.getBoundingClientRect().top >= 0 && document.activeElement.getBoundingClientRect().bottom <= innerHeight";
     await waitFor(focusInView);
     assert.equal(await evaluate("localStorage.getItem('iplay_opened_links')"), null, 'pinning does not open a link');
+    const invalidButton = `document.querySelector('#quarkUrlList [data-link-url="${pinnedUrl}"] .link-invalid')`;
+    await evaluate(invalidButton + '.focus(); ' + invalidButton + '.click()');
+    await waitFor(firstUrl + " === 'https://pan.quark.cn/s/large-0'");
+    assert.equal(await evaluate(invalidButton + ".getAttribute('aria-pressed')"), 'true');
+    assert.equal(await evaluate("[...document.querySelectorAll('#quarkUrlList .link-item')].at(-1)?.dataset.linkUrl"), pinnedUrl);
+    assert.match(await evaluate(invalidButton + ".closest('li').textContent"), /已标记失效/);
+    assert.equal(await evaluate('document.activeElement === ' + invalidButton), true);
+    assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('iplay_invalid_links'))"), ['large-99']);
+    await evaluate(invalidButton + '.click()');
+    await waitFor(firstUrl + " === " + JSON.stringify(pinnedUrl));
+    assert.equal(await evaluate(invalidButton + ".getAttribute('aria-pressed')"), 'false');
+
     // v1.0.62 and v1.0.63 persisted URL/count pairs in the original key.
     await evaluate("localStorage.setItem('iplay_opened_links', JSON.stringify([['https://pan.quark.cn/s/older-tuple', 7]]))");
     await command('Page.navigate', { url: baseUrl });
@@ -2104,7 +2116,9 @@ async function runCompleteResourceVisibilityFlow() {
     await evaluate(firstStar + '.focus(); ' + firstStar + '.click()');
     await waitFor(firstUrl + " === 'https://pan.quark.cn/s/large-0'");
     assert.equal(await evaluate("document.querySelectorAll('#quarkUrlList a').length"), 6);
-    assert.equal(await evaluate("document.activeElement === document.querySelector('#quarkUrlList button[aria-expanded]')"), true);
+    // It can stay on the first page because its link has already been verified.
+    await waitFor(`document.activeElement === document.querySelector('#quarkUrlList [data-link-url="${pinnedUrl}"] .link-star')
+        || document.activeElement === document.querySelector('#quarkUrlList button[aria-expanded]')`);
     await waitFor(focusInView);
     assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('iplay_starred_links'))"), []);
     await evaluate(`(() => {
