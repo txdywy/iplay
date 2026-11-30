@@ -1,6 +1,7 @@
 export const OPENED_LINKS_KEY = 'iplay_opened_links';
 export const OPENED_LINK_COUNTS_KEY = 'iplay_opened_link_counts_v1';
 export const STARRED_LINKS_KEY = 'iplay_starred_links';
+export const INVALID_LINKS_KEY = 'iplay_invalid_links';
 const LIMIT = 1000;
 
 // The empty key lets existing readers keep treating this as an array of
@@ -32,9 +33,9 @@ function trimEntries(entries) {
 
 export function createResourceHistory(getStorage) {
     let savedOpens = new Map();
-    let savedStars = new Set();
     const pendingOpens = new Map();
-    const pendingStars = new Map();
+    const syncStars = createMarkSync(getStorage, STARRED_LINKS_KEY);
+    const syncInvalid = createMarkSync(getStorage, INVALID_LINKS_KEY);
 
     function opens() {
         const result = new Map(savedOpens);
@@ -42,15 +43,6 @@ export function createResourceHistory(getStorage) {
             const count = Math.min(Number.MAX_SAFE_INTEGER, (reset ? 0 : result.get(url) || 0) + increment);
             result.delete(url);
             if (count) result.set(url, count);
-        }
-        return trimEntries(result);
-    }
-
-    function stars() {
-        const result = new Set(savedStars);
-        for (const [url, starred] of pendingStars) {
-            result.delete(url);
-            if (starred) result.add(url);
         }
         return trimEntries(result);
     }
@@ -133,31 +125,44 @@ export function createResourceHistory(getStorage) {
         return { marks: opens(), cleared };
     }
 
-    function syncStars(toggle) {
+    return { syncOpens, syncStars, syncInvalid };
+}
+
+function createMarkSync(getStorage, key) {
+    let saved = new Set();
+    const pending = new Map();
+    const marks = () => {
+        const result = new Set(saved);
+        for (const [id, marked] of pending) {
+            result.delete(id);
+            if (marked) result.add(id);
+        }
+        return trimEntries(result);
+    };
+
+    return toggle => {
         let storage;
         try {
             storage = getStorage();
-            savedStars = new Set(readArray(storage.getItem(STARRED_LINKS_KEY)).filter(url => typeof url === 'string').slice(-LIMIT));
+            saved = new Set(readArray(storage.getItem(key)).filter(id => typeof id === 'string' && id).slice(-LIMIT));
         } catch {
             storage = null;
         }
         if (toggle) {
-            const starred = !stars().has(toggle);
-            pendingStars.delete(toggle);
-            pendingStars.set(toggle, starred);
+            const marked = !marks().has(toggle);
+            pending.delete(toggle);
+            pending.set(toggle, marked);
         }
-        const next = stars();
-        if (storage && pendingStars.size) {
+        const next = marks();
+        if (storage && pending.size) {
             try {
-                storage.setItem(STARRED_LINKS_KEY, JSON.stringify([...next]));
-                savedStars = next;
-                pendingStars.clear();
+                storage.setItem(key, JSON.stringify([...next]));
+                saved = next;
+                pending.clear();
             } catch {
-                // Retry only these local changes against the next readable snapshot.
+                // Retry local changes against the next readable snapshot.
             }
         }
         return next;
-    }
-
-    return { syncOpens, syncStars };
+    };
 }

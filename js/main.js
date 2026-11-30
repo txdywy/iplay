@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.84';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.85';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.84';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.84';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.84';
-import { RELEASE_VERSION } from './release.js?v=1.0.84';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.84';
+} from './scorer.js?v=1.0.85';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.85';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.85';
+import { RELEASE_VERSION } from './release.js?v=1.0.85';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.85';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.84';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.84';
-import { mergeResourceState, newResourceUrls, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.84';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY } from './resource-history.js?v=1.0.84';
+} from './match.js?v=1.0.85';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.85';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.85';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.85';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -755,6 +755,7 @@ const ICON_PATHS = Object.freeze({
     link: 'M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15m3.15 5.93a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1.15-1.15',
     minus: 'M5 12h14',
     plus: 'M12 5v14M5 12h14',
+    unavailable: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM5 5l14 14',
     star: 'm12 3 2.78 5.64 6.22.9-4.5 4.39 1.06 6.2L12 17.2l-5.56 2.93 1.06-6.2L3 9.54l6.22-.9L12 3Z'
 });
 const RESOURCE_OBSERVER_ROOT_MARGIN = '320px 0px';
@@ -1431,6 +1432,8 @@ const RESOURCE_FILTER_KEY = 'iplay_resource_filter';
 const resourceHistory = createResourceHistory(() => window.localStorage);
 let openedLinks = resourceHistory.syncOpens().marks;
 let starredLinks = resourceHistory.syncStars();
+let invalidLinks = resourceHistory.syncInvalid();
+const resourceValidityKey = url => quarkShareId(url) || url;
 
 function withResourceStorageLock(key, update) {
     const locks = window.navigator.locks;
@@ -1448,6 +1451,12 @@ function syncResourceOpens(options) {
 function syncResourceStars(url) {
     return withResourceStorageLock(STARRED_LINKS_KEY, () => {
         starredLinks = resourceHistory.syncStars(url);
+    });
+}
+
+function syncInvalidLinks(key) {
+    return withResourceStorageLock(INVALID_LINKS_KEY, () => {
+        invalidLinks = resourceHistory.syncInvalid(key);
     });
 }
 
@@ -1544,9 +1553,10 @@ function checkQuarkRows(rows, signal) {
             .then(result => result, () => null);
         verification.queue = batch;
         for (const row of batchRows.values()) {
-            const check = { expiresAt: Infinity };
+            const check = { expiresAt: Infinity, outcome: verification.checks.get(quarkCheckKey(row))?.outcome };
             check.result = batch.then(result => {
                 const outcome = describeQuarkCheck(result, row.id);
+                check.outcome = outcome;
                 check.needsRetry = outcome.status === 'unknown' || (Array.isArray(result?.contentPending) && result.contentPending.includes(row.id));
                 check.expiresAt = Date.now() + (check.needsRetry ? QUARK_CHECK_RETRY_MS : QUARK_CHECK_TTL_MS);
                 return outcome;
@@ -1559,6 +1569,7 @@ function checkQuarkRows(rows, signal) {
         void check.result.then(outcome => {
             if (signal.aborted || !row.badge.isConnected) return;
             paintQuarkBadge(row.badge, outcome);
+            scheduleResourceRanking(row.badge.closest('.link-list'));
             if (check.needsRetry && !row.recheck) scheduleQuarkRecheck(verification, row, signal);
         });
     }
@@ -1659,8 +1670,10 @@ window.addEventListener('storage', async event => {
     const starredChanged = event.key === STARRED_LINKS_KEY || event.key === null;
     if (openedChanged) await syncResourceOpens({ legacyChange: event.key === OPENED_LINKS_KEY ? event : null });
     if (starredChanged) await syncResourceStars();
-    if (openedChanged || starredChanged) {
-        const focusedList = starredChanged ? document.activeElement?.closest('.link-list') : null;
+    const invalidChanged = event.key === INVALID_LINKS_KEY || event.key === null;
+    if (invalidChanged) await syncInvalidLinks();
+    if (openedChanged || starredChanged || invalidChanged) {
+        const focusedList = (starredChanged || invalidChanged) ? document.activeElement?.closest('.link-list') : null;
         rerenderResourceLists(focusedList, starredChanged);
     }
 });
@@ -1691,6 +1704,36 @@ function renderLinkOpenCount(row, badge) {
     badge.textContent = count ? `已打开 ${count} 次` : '';
 }
 
+function rankedResourceItems(items, { probeSignal, newUrls }) {
+    const checks = quarkChecksBySignal.get(probeSignal)?.checks;
+    return rankResourceLinks(items, item => {
+        const id = quarkShareId(item.url);
+        const checked = id && checks?.get(quarkCheckKey({ id, password: formatQuarkCopyText(item) }))?.outcome?.status;
+        const status = checked || item.status;
+        const unavailable = invalidLinks.has(resourceValidityKey(item.url)) || QUARK_UNAVAILABLE_LABELS.has(status)
+            || status === 'empty' || status === 'passcode_mismatch';
+        return {
+            visits: openedLinks.get(item.url) || 0,
+            starred: starredLinks.has(item.url),
+            validity: unavailable ? 'unavailable' : status,
+            isNew: Boolean(newUrls?.has(item.url))
+        };
+    });
+}
+
+const pendingResourceRanks = new Set();
+function scheduleResourceRanking(container) {
+    if (!container || pendingResourceRanks.has(container)) return;
+    pendingResourceRanks.add(container);
+    requestAnimationFrame(() => {
+        pendingResourceRanks.delete(container);
+        const render = linkListRenders.get(container);
+        if (render && rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index])) {
+            renderLinkCards(container, render.items, render.options);
+        }
+    });
+}
+
 function renderLinkCards(container, items, options, revealFocus = false) {
     const {
         emptyLabel, itemClass, cardClass, iconName, iconClass, metaClass, metaText, titleText,
@@ -1702,14 +1745,13 @@ function renderLinkCards(container, items, options, revealFocus = false) {
     const focusedUrl = focused?.closest('[data-link-url]')?.dataset.linkUrl;
     clearNode(container);
 
-    const safeItems = Array.isArray(items)
-        ? items
-            .map(item => ({ ...item, url: toSafeHttpUrl(item?.url) }))
-            .filter(item => item.url)
+    const sourceItems = Array.isArray(items)
+        ? items.map(item => ({ ...item, url: toSafeHttpUrl(item?.url) })).filter(item => item.url)
         : [];
+    const safeItems = rankedResourceItems(sourceItems, options);
 
     setResourceCount(container, safeItems.length);
-    linkListRenders.set(container, { items, options, urls: safeItems.map(item => item.url) });
+    linkListRenders.set(container, { items, options, sourceItems, safeItems, urls: safeItems.map(item => item.url) });
     if (safeItems.length === 0) {
         delete container.dataset.expanded;
         const li = document.createElement('li');
@@ -1723,12 +1765,6 @@ function renderLinkCards(container, items, options, revealFocus = false) {
         updateResourceToolbar();
         return;
     }
-    const starOrder = new Map([...starredLinks].map((url, index) => [url, index + 1]));
-    if (starOrder.size || newUrls?.size) {
-        safeItems.sort((left, right) => (starOrder.get(right.url) || 0) - (starOrder.get(left.url) || 0)
-            || Number(newUrls?.has(right.url) ?? false) - Number(newUrls?.has(left.url) ?? false));
-    }
-
     // Reposts share one title; number them so they do not look like one row repeated.
     const titleCounts = new Map();
     safeItems.forEach(item => titleCounts.set(titleText(item), (titleCounts.get(titleText(item)) || 0) + 1));
@@ -1797,6 +1833,14 @@ function renderLinkCards(container, items, options, revealFocus = false) {
             const title = document.createElement('div');
             title.className = 'text-sm font-semibold leading-snug text-cinema-100';
             title.textContent = titleText(item);
+            const validityKey = resourceValidityKey(item.url);
+            const markedInvalid = invalidLinks.has(validityKey);
+            if (markedInvalid) {
+                const badge = document.createElement('span');
+                badge.className = 'link-tag link-tag-unavailable';
+                badge.textContent = '已标记失效';
+                title.appendChild(badge);
+            }
             if (newUrls?.has(item.url)) {
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-new';
@@ -1842,8 +1886,7 @@ function renderLinkCards(container, items, options, revealFocus = false) {
                 content.appendChild(source);
             }
 
-            // Opened links stay in place until the filter is next applied, so
-            // a click never moves the row out from under the pointer.
+            // Update counts after activation, then rank on the next frame.
             const opened = document.createElement('span');
             opened.className = 'link-opened';
             renderLinkOpenCount(li, opened);
@@ -1852,7 +1895,9 @@ function renderLinkCards(container, items, options, revealFocus = false) {
                 await syncResourceOpens({ increment: item.url });
                 // The same share can be listed in more than one column.
                 for (const row of document.querySelectorAll('#resourcesSection .link-item')) {
-                    if (row.dataset.linkUrl === item.url) renderLinkOpenCount(row, row.querySelector('.link-opened'));
+                    if (row.dataset.linkUrl !== item.url) continue;
+                    renderLinkOpenCount(row, row.querySelector('.link-opened'));
+                    if (resourceFilter !== 'unopened') scheduleResourceRanking(row.closest('.link-list'));
                 }
                 updateResourceToolbar();
             };
@@ -1896,14 +1941,30 @@ function renderLinkCards(container, items, options, revealFocus = false) {
             const starred = starredLinks.has(item.url);
             star.setAttribute('aria-label', `星标：${titleText(item)}`);
             star.setAttribute('aria-pressed', String(starred));
-            star.title = starred ? '取消星标' : '星标并置顶';
+            star.title = starred ? '取消星标' : '添加星标';
             star.appendChild(createIcon('star'));
             star.addEventListener('click', async () => {
                 await syncResourceStars(item.url);
                 const focusedList = document.activeElement?.closest('.link-list');
                 rerenderResourceLists(focusedList, true);
             });
-            li.append(card, star);
+            const invalid = document.createElement('button');
+            invalid.type = 'button';
+            invalid.className = 'link-invalid';
+            invalid.title = markedInvalid ? '取消失效标记' : '标记失效';
+            invalid.setAttribute('aria-label', `标记失效：${titleText(item)}`);
+            invalid.setAttribute('aria-pressed', String(markedInvalid));
+            invalid.appendChild(createIcon('unavailable'));
+            invalid.addEventListener('click', async () => {
+                await syncInvalidLinks(validityKey);
+                const focusedList = document.activeElement?.closest('.link-list');
+                rerenderResourceLists(focusedList);
+                showToast(invalidLinks.has(validityKey) ? '已标记失效，排在可用资源之后' : '已取消失效标记');
+            });
+            const controls = document.createElement('div');
+            controls.className = 'link-controls';
+            controls.append(star, invalid);
+            li.append(card, controls);
             frag.appendChild(li);
         });
 
@@ -1953,17 +2014,17 @@ function renderLinkCards(container, items, options, revealFocus = false) {
     };
 
     const focusedIndex = focusedUrl ? shownItems.findIndex(item => item.url === focusedUrl) : -1;
-    const focusedStar = focused?.matches('.link-star');
+    const focusedAction = ['.link-star', '.link-invalid'].find(selector => focused?.matches(selector));
     const keepListToggle = focused?.matches('button[aria-expanded]') ? 'toggle' : null;
-    const visibleLimit = wasExpanded ? maxItems : focusedStar ? firstPageSize : Math.max(firstPageSize, focusedIndex + 1);
+    const visibleLimit = wasExpanded ? maxItems : focusedAction ? firstPageSize : Math.max(firstPageSize, focusedIndex + 1);
     renderVisibleItems(visibleLimit, keepListToggle);
     let focusTarget;
     if (focusedIndex >= 0 && focusedIndex < visibleLimit) {
         const row = container.children[focusedIndex];
-        const previousControl = focusedStar ? row?.querySelector('.link-star')
+        const previousControl = focusedAction ? row?.querySelector(focusedAction)
             : focused.matches('.link-copy') ? row?.querySelector('.link-copy') : null;
         focusTarget = previousControl || row?.querySelector('a');
-    } else if (focusedStar && focusedIndex >= visibleLimit) {
+    } else if (focusedAction && focusedIndex >= visibleLimit) {
         focusTarget = container.lastElementChild?.querySelector('button[aria-expanded]');
     } else if (focusedUrl || (keepListToggle && maxItems === firstPageSize)) {
         focusTarget = container.querySelector('a');

@@ -190,3 +190,15 @@ export function mergeResourceSnapshot(previous, incoming) {
         resourceMeta: { ...incoming.resourceMeta, retainedPages }
     };
 }
+
+// Known unavailable resources stay below usable or unconfirmed ones. Within
+// each group, visits matter with diminishing returns, keeping stars useful.
+export function rankResourceLinks(items, evidence) {
+    return items.map(item => {
+        const { visits, starred, validity, isNew } = evidence(item);
+        const score = Math.min(6, Math.log2(1 + visits)) + (starred ? 4 : 0) + (validity === 'available' ? 2 : 0);
+        return { item, score, unavailable: validity === 'unavailable', isNew };
+    }).sort((a, b) => Number(a.unavailable) - Number(b.unavailable)
+        || b.score - a.score || Number(b.isNew) - Number(a.isNew))
+        .map(({ item }) => item);
+}
