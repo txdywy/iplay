@@ -3,7 +3,8 @@
 import { logEvent, logErrorMessage } from './core.js';
 import { processTelegramUpdate } from './telegram.js';
 
-const INBOX_ORIGIN = 'https://telegram-inbox.internal';
+export const TELEGRAM_INBOX_HOST = 'telegram-inbox.internal';
+const INBOX_ORIGIN = 'https://' + TELEGRAM_INBOX_HOST;
 const MAX_ATTEMPTS = 3;
 const JOB_RETRY_MS = 15_000;
 const RECOVERY_MS = 45_000;

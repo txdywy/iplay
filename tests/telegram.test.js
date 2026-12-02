@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { TelegramInbox } from '../worker/telegram-inbox.js';
+import { WpzyCacheSession } from '../worker/wpzy-cache.js';
 import worker from '../worker/_worker.js';
 import { logErrorMessage } from '../worker/core.js';
 import {
@@ -626,7 +627,10 @@ function alarmStorage(t) {
     const db = new DatabaseSync(':memory:');
     t.after(() => db.close());
     let alarm = null;
+    const kv = new Map();
     return {
+        async get(key) { return kv.get(key); },
+        async put(key, value) { kv.set(key, value); },
         sql: { exec(query, ...params) {
             const statement = db.prepare(query);
             if (/^SELECT\b|\bRETURNING\b/i.test(query.trim())) {
@@ -657,7 +661,7 @@ test('durable Telegram retry edits the original placeholder after a restart', as
     const waits = [];
     const ctx = { storage, waitUntil(promise) { waits.push(promise); } };
     const update = callback('ro|tv|106841');
-    let inbox = new TelegramInbox(ctx, ENV);
+    let inbox = new WpzyCacheSession(ctx, ENV);
     const binding = { getByName: () => ({ fetch(url, options) { return inbox.fetch(new Request(url, options)); } }) };
     const env = { ...ENV, TELEGRAM_INBOX: binding, ENVIRONMENT: 'production' };
 
@@ -671,7 +675,9 @@ test('durable Telegram retry edits the original placeholder after a restart', as
     assert.equal(sent().filter(call => call.method === 'sendMessage').length, 1);
     assert.equal(edits, 1);
 
-    inbox = new TelegramInbox(ctx, ENV);
+    // The brand-new shared wrapper must recover the Telegram alarm route
+    // from storage, before receiving another internal /enqueue request.
+    inbox = new WpzyCacheSession(ctx, ENV);
     now = await storage.getAlarm();
     storage.trigger();
     await inbox.alarm();

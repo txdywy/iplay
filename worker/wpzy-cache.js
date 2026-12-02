@@ -1,21 +1,50 @@
 import { AGGREGATE_SNAPSHOT_HOST, expireAggregateSnapshot, handleAggregateSnapshot } from './aggregate-snapshot.js';
 import { createHttpError, remainingDeadlineMs } from './core.js';
 import { QuarkPasscodeAttempts, QUARK_ATTEMPT_HOST } from './quark-attempts.js';
+import { TelegramInbox, TELEGRAM_INBOX_HOST } from './telegram-inbox.js';
 
-// Keep the existing deployed class name. Unprefixed WPZY fingerprints and
-// prefixed Quark share IDs address different SQLite objects.
+// Keep the existing deployed SQLite class. The unprefixed WPZY fingerprints
+// and separately prefixed Quark, aggregate and Telegram names use different
+// Durable Object instances. Only Telegram uses the inbox alarm engine.
+const TELEGRAM_ALARM_MARKER = 'telegram-inbox-alarm-v1';
 export class WpzyCacheSession {
-    constructor(state) {
+    constructor(state, env) {
         this.sql = state.storage.sql;
         this.state = state;
+        this.env = env;
+    }
+
+    getTelegramInbox() {
+        this.telegramInbox ??= new TelegramInbox(this.state, this.env);
+        return this.telegramInbox;
     }
 
     async alarm() {
+        if (await this.state.storage.get(TELEGRAM_ALARM_MARKER) === true) {
+            await this.getTelegramInbox().alarm();
+            return;
+        }
+        // The only other alarm producer is aggregate snapshot expiry.
         await expireAggregateSnapshot(this.state.storage);
     }
 
     async fetch(request) {
         const host = new URL(request.url).hostname;
+        if (host === TELEGRAM_INBOX_HOST) {
+            if (request.method !== 'POST' || new URL(request.url).pathname !== '/enqueue') {
+                return new Response(null, { status: 404 });
+            }
+            // Persist the route before the engine can enqueue and schedule an
+            // alarm. A new instance after eviction must recover the same engine.
+            this.telegramAlarmReady ??= this.state.storage.get(TELEGRAM_ALARM_MARKER)
+                .then(marked => marked === true ? undefined : this.state.storage.put(TELEGRAM_ALARM_MARKER, true))
+                .catch(error => {
+                    this.telegramAlarmReady = null;
+                    throw error;
+                });
+            await this.telegramAlarmReady;
+            return this.getTelegramInbox().fetch(request);
+        }
         if (host === AGGREGATE_SNAPSHOT_HOST) return handleAggregateSnapshot(request, this.state.storage);
         if (host === QUARK_ATTEMPT_HOST) {
             this.attempts ??= new QuarkPasscodeAttempts(this.state);

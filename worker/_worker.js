@@ -95,7 +95,6 @@ function withCors(response, request, env) {
     });
 }
 
-export { TelegramInbox } from './telegram-inbox.js';
 export { WpzyCacheSession } from "./wpzy-cache.js";
 
 export default {

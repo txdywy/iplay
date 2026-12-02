@@ -76,15 +76,12 @@ class_name = "WpzyCacheSession"
 
 [[durable_objects.bindings]]
 name = "TELEGRAM_INBOX"
-class_name = "TelegramInbox"
+class_name = "WpzyCacheSession"
 
 [[migrations]]
 tag = "wpzy-cache-session-v1"
 new_sqlite_classes = ["WpzyCacheSession"]
 
-[[migrations]]
-tag = "telegram-inbox-v1"
-new_sqlite_classes = ["TelegramInbox"]
 
 # Branch Previews use isolated storage and independent rate limit counters.
 [previews.vars]
@@ -106,7 +103,7 @@ class_name = "WpzyCacheSession"
 
 [[previews.durable_objects.bindings]]
 name = "TELEGRAM_INBOX"
-class_name = "TelegramInbox"
+class_name = "WpzyCacheSession"
 
 [[previews.ratelimits]]
 name = "API_RATE_LIMITER"

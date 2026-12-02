@@ -101,6 +101,6 @@ printf 'Authorization: Bearer %s\n' "$TELEGRAM_SETUP_SECRET" |
 
 ### Webhook 持久化
 
-生产部署包含 `telegram-inbox-v1` SQLite Durable Object 迁移。Webhook 在 `TELEGRAM_INBOX` 接收入库后才确认；不可用时返回 503，让 Telegram 再投递。后台用报警任务处理并可有界重试；已确认发送的消息会保存消息 ID 用于恢复，最终结果尽量编辑已有的等待消息。完成后删原始更新，只保留去重标记 48 小时。如果 Telegram 未明确答复一次发送是否成功，不盲目补发，以免产生两条相同回复；此时用户可以手动重试。
+生产部署复用已存在的 SQLite Durable Object 类，Telegram 入库使用自己的对象命名空间，无需新增类迁移。Webhook 在 `TELEGRAM_INBOX` 接收入库后才确认；不可用时返回 503，让 Telegram 再投递。后台用报警任务处理并可有界重试；已确认发送的消息会保存消息 ID 用于恢复，最终结果尽量编辑已有的等待消息。完成后删原始更新，只保留去重标记 48 小时。如果 Telegram 未明确答复一次发送是否成功，不盲目补发，以免产生两条相同回复；此时用户可以手动重试。
 
-迁移不需要新 Bot Token 或重新注册 webhook。生产验证应检查绑定、Worker 版本，以及使用现有授权测试账号完成 /help 或一次资源操作。
+部署不需要新 Bot Token 或重新注册 webhook。生产验证应检查绑定、Worker 版本，以及使用现有授权测试账号完成 /help 或一次资源操作。
