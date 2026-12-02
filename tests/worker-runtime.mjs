@@ -232,7 +232,7 @@ try {
 
     const attempts = await runtime.getDurableObjectNamespace('QUARK_PASSCODE_ATTEMPTS');
     const share = attempts.get(attempts.idFromName('quark-share:runtime-share'));
-    const reserve = async () => (await share.fetch('https://quark-attempts.internal/', { method: 'POST' })).json();
+    const reserve = async () => (await (await share.fetch('https://quark-attempts.internal/', { method: 'POST' })).json()).reservation;
     const reservations = await Promise.all([reserve(), reserve(), reserve()]);
     assert.equal(reservations.filter(Boolean).length, 2);
     await share.fetch('https://quark-attempts.internal/', { method: 'DELETE', body: reservations.find(Boolean) });

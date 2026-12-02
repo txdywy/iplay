@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.86';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.87';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.86';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.86';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.86';
-import { RELEASE_VERSION } from './release.js?v=1.0.86';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.86';
+} from './scorer.js?v=1.0.87';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.87';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.87';
+import { RELEASE_VERSION } from './release.js?v=1.0.87';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.87';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.86';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.86';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.86';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.86';
+} from './match.js?v=1.0.87';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.87';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.87';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.87';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -763,7 +763,9 @@ const RESOURCE_IDLE_TIMEOUT_MS = 1400;
 const RESOURCE_TIMER_FALLBACK_MS = 1200;
 // Most visitors come for the links: scan soon after the details are on screen
 // even if the lists have not been scrolled into view.
-const RESOURCE_AUTO_START_MS = 1500;
+// The scan takes seconds and its requests are small: start it soon after the
+// details paint rather than leave the slowest part of the page idle.
+const RESOURCE_AUTO_START_MS = 800;
 const POSTER_PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='600' viewBox='0 0 400 600'%3E%3Crect width='400' height='600' fill='%23141417'/%3E%3Ctext x='50%25' y='50%25' fill='%23333333' font-family='monospace' font-size='28' text-anchor='middle' dominant-baseline='middle'%3ENO POSTER%3C/text%3E%3C/svg%3E";
 // Match .page-width and the actor grid’s rem breakpoints and gaps. Each card
 // adds a fixed 1px border on each side of its image.
@@ -1433,16 +1435,22 @@ const resourceHistory = createResourceHistory(() => window.localStorage);
 let openedLinks = resourceHistory.syncOpens().marks;
 let starredLinks = resourceHistory.syncStars();
 let invalidLinks = resourceHistory.syncInvalid();
+// A share marked invalid with one passcode may still work with another, so
+// the mark names the share and the passcode, not the post that listed them:
+// a later scan or another column showing the same pair keeps the mark.
 function resourceValidityKey(item) {
     const id = quarkShareId(item.url);
-    return id ? JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]) : item.url;
+    return id ? JSON.stringify([id, formatQuarkCopyText(item)]) : item.url;
 }
 
 function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
-    const legacy = quarkShareId(item.url);
+    const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    return invalidLinks.has(legacy) ? legacy : null;
+    // Marks saved before 1.0.87 named the listing post as well.
+    const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
+    if (previousKey && invalidLinks.has(previousKey)) return previousKey;
+    return invalidLinks.has(id) ? id : null;
 }
 
 function withResourceStorageLock(key, update) {
@@ -1488,6 +1496,7 @@ const linkListRenders = new WeakMap();
 const quarkChecksBySignal = new WeakMap();
 const QUARK_CHECK_TTL_MS = 300000;
 const QUARK_CHECK_RETRY_MS = 3000;
+const QUARK_CHECK_LANES = 3;
 const QUARK_UNAVAILABLE_LABELS = new Map([
     ['missing_files', '分享文件不存在'],
     ['missing', '分享不存在'],
@@ -1536,20 +1545,43 @@ function quarkCheckKey({ id, password }) {
     return JSON.stringify([id, password || '']);
 }
 
+// Lists rendered in the same task share their check requests: the rows are
+// collected until the task ends and batched together.
+const pendingQuarkRows = new Map();
 function checkQuarkRows(rows, signal, allowNewChecks = true) {
+    if (!rows.length || !signal || signal.aborted) return;
+    const key = signal;
+    let pending = pendingQuarkRows.get(key);
+    if (!pending) {
+        pending = { fresh: [], rerendered: [] };
+        pendingQuarkRows.set(key, pending);
+        globalThis.queueMicrotask(() => {
+            pendingQuarkRows.delete(key);
+            // Rows from a full render may start new checks; rows from a
+            // re-render only start checks they have never had.
+            runQuarkChecks(pending.fresh, signal, true);
+            runQuarkChecks(pending.rerendered, signal, false);
+        });
+    }
+    (allowNewChecks ? pending.fresh : pending.rerendered).push(...rows);
+}
+
+function runQuarkChecks(rows, signal, allowNewChecks) {
     if (!rows.length || !signal || signal.aborted) return;
     let verification = quarkChecksBySignal.get(signal);
     if (!verification) {
-        verification = { queue: Promise.resolve(), checks: new Map() };
+        verification = { lanes: Array.from({ length: QUARK_CHECK_LANES }, () => Promise.resolve()), nextLane: 0, checks: new Map() };
         quarkChecksBySignal.set(signal, verification);
     }
     const now = Date.now();
-    const unchecked = allowNewChecks ? [...new Map(rows.map(row => [quarkCheckKey(row), row])).values()]
+    // A re-render (allowNewChecks false) still checks rows it shows for the
+    // first time, such as those a re-rank moved into the first page.
+    const unchecked = [...new Map(rows.map(row => [quarkCheckKey(row), row])).values()]
         .filter(row => {
             const check = verification.checks.get(quarkCheckKey(row));
             if (!check) return true;
-            return check.expiresAt <= now && (row.recheck ? !check.retried : !check.needsRetry);
-        }) : [];
+            return allowNewChecks && check.expiresAt <= now && (row.recheck ? !check.retried : !check.needsRetry);
+        });
     const batches = [];
     for (const row of unchecked) {
         let batch = batches.find(batch => batch.size < QUARK_CHECK_REQUEST_SIZE && !batch.has(row.id));
@@ -1562,10 +1594,13 @@ function checkQuarkRows(rows, signal, allowNewChecks = true) {
     for (const batchRows of batches) {
         const ids = [...batchRows.keys()];
         const passcodes = [...batchRows.values()].filter(row => row.password).map(row => `${row.id}:${row.password}`);
-        const batch = verification.queue
+        // A few batches at once: each is its own Worker invocation with its
+        // own request allowance, and Quark answers them in parallel.
+        const lane = verification.nextLane++ % QUARK_CHECK_LANES;
+        const batch = verification.lanes[lane]
             .then(() => ResourceAPI.checkQuarkLinks(ids, { signal }, { passcodes, content: true }))
             .then(result => result, () => null);
-        verification.queue = batch;
+        verification.lanes[lane] = batch;
         for (const row of batchRows.values()) {
             const previous = verification.checks.get(quarkCheckKey(row))?.outcome;
             const check = { expiresAt: Infinity, retried: Boolean(row.recheck), outcome: previous };
@@ -1741,17 +1776,37 @@ function rankedResourceItems(items, { probeSignal, newUrls }) {
     });
 }
 
-const pendingResourceRanks = new Set();
+// Check results arrive batch by batch. The new order is applied once they
+// settle, and never while the pointer or keyboard focus is in the list, so a
+// row does not move out from under the visitor.
+const RESOURCE_RANK_SETTLE_MS = 700;
+const pendingResourceRanks = new Map();
+const rankingWaitsForLeave = new WeakSet();
 function scheduleResourceRanking(container) {
-    if (!container || pendingResourceRanks.has(container)) return;
-    pendingResourceRanks.add(container);
-    requestAnimationFrame(() => {
+    if (!container) return;
+    clearTimeout(pendingResourceRanks.get(container));
+    pendingResourceRanks.set(container, setTimeout(() => {
         pendingResourceRanks.delete(container);
+        if (!container.isConnected) return;
+        if (container.matches(':hover') || container.contains(document.activeElement)) {
+            if (rankingWaitsForLeave.has(container)) return;
+            rankingWaitsForLeave.add(container);
+            const resume = event => {
+                if (event.type === 'focusout' && container.contains(event.relatedTarget)) return;
+                container.removeEventListener('pointerleave', resume);
+                container.removeEventListener('focusout', resume);
+                rankingWaitsForLeave.delete(container);
+                scheduleResourceRanking(container);
+            };
+            container.addEventListener('pointerleave', resume);
+            container.addEventListener('focusout', resume);
+            return;
+        }
         const render = linkListRenders.get(container);
         if (render && rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index])) {
-            renderLinkCards(container, render.items, render.options, container.contains(document.activeElement), false);
+            renderLinkCards(container, render.items, render.options, false, false);
         }
-    });
+    }, RESOURCE_RANK_SETTLE_MS));
 }
 
 function renderLinkCards(container, items, options, revealFocus = false, allowNewChecks = true) {
@@ -1917,8 +1972,9 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                 // The same share can be listed in more than one column.
                 for (const row of document.querySelectorAll('#resourcesSection .link-item')) {
                     if (row.dataset.linkUrl !== item.url) continue;
+                    // The visit count re-ranks the list at its next render, not
+                    // now: opening several tabs in a row must hit the right links.
                     renderLinkOpenCount(row, row.querySelector('.link-opened'));
-                    if (resourceFilter !== 'unopened') scheduleResourceRanking(row.closest('.link-list'));
                 }
                 updateResourceToolbar();
             };
@@ -3235,6 +3291,16 @@ function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
     }
 }
 
+const RESOURCE_FRESH_SCAN_MS = 10 * 60 * 1000;
+
+function isFreshCompleteScan(snapshot) {
+    const meta = snapshot?.resourceMeta;
+    const scannedAt = Number(meta?.scannedAt);
+    const age = Date.now() - scannedAt;
+    return Boolean(meta) && snapshot.partial === false && meta.partial === false && !meta.stale
+        && Number.isFinite(scannedAt) && age >= -60_000 && age < RESOURCE_FRESH_SCAN_MS;
+}
+
 async function loadResources(candidate, searchId, searchOptions, loadId, useCache) {
     if (!isActiveSearch(searchId, loadId)) return;
     const query = candidate.title || candidate.originalTitle;
@@ -3251,6 +3317,13 @@ async function loadResources(candidate, searchId, searchOptions, loadId, useCach
             // replace it. A miss never starts a second scan on the Worker.
             const cached = await ResourceAPI.search(query, searchOptions, { cacheOnly: true, identity }).catch(() => null);
             if (!isCurrent()) return;
+            if (Array.isArray(cached?.quarkUrls) && isFreshCompleteScan(cached)) {
+                // Scanned completely a few minutes ago: another scan would find
+                // the same links and only keep the visitor waiting.
+                resourceResultState = { ...mergeResourceState(null, cached, starredLinks), queryKey, refreshPending: false, refreshFailed: false };
+                renderResourceResult(resourceResultState, retry, searchOptions.signal);
+                return;
+            }
             if (Array.isArray(cached?.quarkUrls)) {
                 resourceResultState = { ...mergeResourceState(null, cached, starredLinks), queryKey, refreshPending: true };
                 renderResourceLists(resourceResultState.result, null, searchOptions.signal);

@@ -1819,6 +1819,25 @@ async function runResourceRetryPreservationFlow() {
     assert.equal(await evaluate("document.querySelector('#resourcesStatus').textContent"), '资源扫描完成，暂无新增');
 }
 
+async function runFreshResourceCacheFlow() {
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
+    await evaluate(`(() => {
+        window.__smoke.resourceMode = 'cached-refresh';
+        const fresh = { resources: [], wpzysResources: [], partial: false,
+            quarkUrls: [{ title: 'Fresh share', url: 'https://pan.quark.cn/s/fresh-one' }],
+            resourceMeta: { partial: false, providers: { by669: 'ok' }, scannedAt: Date.now() - 60000 } };
+        window.__smoke.cachedResources = fresh;
+    })()`);
+    await search('Test Movie');
+    await assertSearchReady('Test Movie');
+    await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
+    await waitFor("document.querySelector('#quarkUrlList [data-link-url]')?.dataset.linkUrl === 'https://pan.quark.cn/s/fresh-one'");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await evaluate('window.__smoke.resourceCalls'), 0, 'a complete scan from a minute ago is not repeated');
+    await evaluate('window.__smoke.cachedResources = undefined; window.__smoke.resourceMode = undefined');
+}
+
 async function runResourceCacheAndQuarkStatusFlow() {
     await command('Page.navigate', { url: baseUrl });
     await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
@@ -1840,6 +1859,11 @@ async function runResourceCacheAndQuarkStatusFlow() {
     await evaluate(copy + '.focus(); window.__smoke.releaseResourceRefresh()');
     await waitFor("document.querySelector('#resourcesStatus').textContent.includes('本次新增 3 条')");
     assert.equal(await evaluate('document.activeElement === ' + copy), true);
+    // Check results never move rows while the keyboard focus is in the list;
+    // the new order is applied once it leaves.
+    await new Promise(resolve => setTimeout(resolve, 900));
+    assert.equal(await evaluate('document.activeElement === ' + copy), true, 'a background re-rank keeps the focused control');
+    await evaluate('document.activeElement.blur()');
     await waitFor("document.querySelector('#quarkUrlList [data-link-url]')?.dataset.linkUrl === 'https://pan.quark.cn/s/protected'");
     assert.equal(await evaluate("document.querySelectorAll('#resourcesSection .link-tag-new').length"), 3);
     await waitFor("document.querySelector('#quarkUrlList .link-tag-unavailable:not([hidden])')?.textContent === '分享已取消'");
@@ -2349,6 +2373,7 @@ try {
     await runUpdatedPosterFlow();
     await runPosterFallbackDetailRaceFlow();
     await runResourceRetryPreservationFlow();
+    await runFreshResourceCacheFlow();
     await runResourceCacheAndQuarkStatusFlow();
     await runCachedResourceDetailRetryFlow();
     await runActorIdentityRetryFlow(false);
@@ -2389,7 +2414,7 @@ try {
     await runHeroArtworkFlow();
     assert.deepEqual(await evaluate('window.__cspViolations || []'), [], 'the page must not trigger CSP violations');
     assert.deepEqual(browserExceptions, [], 'browser flows must complete without uncaught application exceptions');
-    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'observer-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'timer-fallback', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
+    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'observer-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'timer-fallback', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
 } finally {
     socket.close();
 }
