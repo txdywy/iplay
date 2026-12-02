@@ -1077,20 +1077,21 @@ export function validateResourceRequest(query, id = null, mediaType = null, year
     };
 }
 
-export async function handleResourceSearch(rawQuery, env, ctx, { refresh = false, cacheOnly = false, id = null, mediaType = null, year = null } = {}) {
+export async function handleResourceSearch(rawQuery, env, ctx, { refresh = false, cacheOnly = false, timeoutMs = RESOURCE_TOTAL_TIMEOUT_MS, id = null, mediaType = null, year = null } = {}) {
     const request = validateResourceRequest(rawQuery, id, mediaType, year);
     if (request.error) return request.error;
     const { query, identity } = request;
 
+    const deadline = createDeadline(Math.min(timeoutMs, RESOURCE_TOTAL_TIMEOUT_MS));
     const wpzySession = await getWpzySession(env);
 
     const sessionState = wpzySession.cookie && env.WPZY_CACHE_SESSION
-        ? getWpzyCacheSession(env.WPZY_CACHE_SESSION, wpzySession.cacheScope) : null;
+        ? getWpzyCacheSession(env.WPZY_CACHE_SESSION, wpzySession.cacheScope, deadline) : null;
     if (wpzySession.cookie && env.ENVIRONMENT === "production" && !sessionState) {
         return jsonResponse({ error: "WPZY cache coordination unavailable" }, 503);
     }
     const generation = sessionState ? await sessionState() : 0;
-    const options = { refresh, cacheOnly, wpzySession, identity, env, sessionState, generation };
+    const options = { refresh, cacheOnly, wpzySession, identity, env, sessionState, generation, deadline };
     const response = cacheOnly
         ? await handleResourceSearchUncoalesced(query, ctx, options)
         : await withInFlight(
@@ -1150,7 +1151,7 @@ export async function getResourceTitleAliases(query, identity, env, ctx) {
     return aliases;
 }
 
-async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, cacheOnly = false, wpzySession, identity = {}, env = {}, sessionState, generation } = {}) {
+async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, cacheOnly = false, wpzySession, identity = {}, env = {}, sessionState, generation, deadline = createDeadline(RESOURCE_TOTAL_TIMEOUT_MS) } = {}) {
     const queryCheck = validateRequiredText(query, "query", MAX_MEDIA_TITLE_LENGTH);
     if (queryCheck.error) return queryCheck.error;
     query = queryCheck.value;
@@ -1168,7 +1169,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         const latestGeneration = sessionState ? await sessionState() : generation;
         if (latestGeneration === generation) return cached;
         if (!cacheOnly) return handleResourceSearchUncoalesced(query, ctx, {
-            refresh: true, wpzySession, identity, env, sessionState, generation: latestGeneration
+            refresh: true, wpzySession, identity, env, sessionState, generation: latestGeneration, deadline
         });
     }
     if (cacheOnly) return jsonResponse({ error: "资源结果已过期或暂不可读，请重新扫描。" }, 410);
@@ -1187,7 +1188,6 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     }
 
     try {
-        const deadline = createDeadline(RESOURCE_TOTAL_TIMEOUT_MS);
         // Search by title only; each provider verifies the year in its titles
         // and accepts the work's aliases once it has its own response.
         const titleMatcher = getResourceTitleAliases(query, identity, env, ctx)

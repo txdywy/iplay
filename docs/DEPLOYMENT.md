@@ -234,3 +234,10 @@ docker run -d --name pansou --restart unless-stopped -p 8888:8888 ghcr.io/fish20
 4. 用 `curl "https://你的域名/api/search?kw=繁花&cloud_types=quark&res=merge"` 确认能返回 `merged_by_type.quark`。
 
 `PANSOU_API_URL=off` 仅关闭 PanSou。生产配置同时启用了独立的盘搜索开放索引（`PANSOUSUO_SEARCH=1`），会沿用同一套夸克核验流程。设置 `AGGREGATE_SEARCH=0` 可关闭整个聚合模块。
+
+
+### 1.0.89 部署验证
+
+- 确认 Worker 正式环境包含 `AGGREGATE_SNAPSHOT`（复用原 SQLite 类）和 `TELEGRAM_INBOX`（复用原 SQLite 类，使用独立对象名，无新增类迁移）。
+- Worker 和前端分开构建。先验证 Worker 已支持 POST 夸克核验，再确认 GitHub Pages 已提供新 JS；自动部署顺序短期反转时，刷新后重试即可。旧 JS 的 GET 仍可查链接状态，但不再验证 URL 中的提取码。
+- 两端显示同一版本后再执行真实浏览器和授权 Telegram 帐号的冒烟检查；不要为了测试重新注册 webhook，也不要把提取码放进测试 URL 或日志。

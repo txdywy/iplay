@@ -69,9 +69,19 @@ class_name = "WpzyCacheSession"
 name = "QUARK_PASSCODE_ATTEMPTS"
 class_name = "WpzyCacheSession"
 
+# Separate object names and keyspaces; the deployed SQLite class is reused.
+[[durable_objects.bindings]]
+name = "AGGREGATE_SNAPSHOT"
+class_name = "WpzyCacheSession"
+
+[[durable_objects.bindings]]
+name = "TELEGRAM_INBOX"
+class_name = "WpzyCacheSession"
+
 [[migrations]]
 tag = "wpzy-cache-session-v1"
 new_sqlite_classes = ["WpzyCacheSession"]
+
 
 # Branch Previews use isolated storage and independent rate limit counters.
 [previews.vars]
@@ -85,6 +95,14 @@ class_name = "WpzyCacheSession"
 
 [[previews.durable_objects.bindings]]
 name = "QUARK_PASSCODE_ATTEMPTS"
+class_name = "WpzyCacheSession"
+
+[[previews.durable_objects.bindings]]
+name = "AGGREGATE_SNAPSHOT"
+class_name = "WpzyCacheSession"
+
+[[previews.durable_objects.bindings]]
+name = "TELEGRAM_INBOX"
 class_name = "WpzyCacheSession"
 
 [[previews.ratelimits]]

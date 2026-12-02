@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from '../worker/_worker.js';
 
+const checkRequest = (ids, passcodes, client, content = false) => new Request(
+    'https://worker.test/api/resource/quark-status',
+    { method: 'POST', headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': client },
+        body: JSON.stringify({ ids, passcodes, content }) }
+);
+
 test('Quark status distinguishes accessible, protected, unavailable and unknown shares without caching account data', async t => {
     const coordinator = testQuarkAttempts(t);
     const entries = new Map();
@@ -110,13 +116,7 @@ test('Quark status can read what a share holds and verify a listed passcode', as
         assert.equal(parsed.searchParams.get('stoken'), 'tok-' + id);
         return Response.json({ code: 0, data: { list: shares[id].items.map(name => ({ file_name: name, dir: !name.includes('.') })) }, metadata: { _total: shares[id].items.length } });
     };
-    const params = new globalThis.URLSearchParams([
-        ...Object.keys(shares).map(id => ['id', id]),
-        ['pwd', 'locked:Ab12'], ['pwd', 'wrongcode:nope'], ['pwd', 'bogus:<script>'], ['content', '1']
-    ]);
-    const response = await worker.fetch(new Request('https://worker.test/api/resource/quark-status?' + params, {
-        headers: { 'cf-connecting-ip': 'quark-content' }
-    }), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil() {} });
+    const response = await worker.fetch(checkRequest(Object.keys(shares), ['locked:Ab12', 'wrongcode:nope', 'bogus:<script>'], 'quark-content', true), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil() {} });
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.deepEqual(body.available, ['full', 'empty', 'locked']);
@@ -129,6 +129,16 @@ test('Quark status can read what a share holds and verify a listed passcode', as
         locked: { items: 1, names: ['繁花 全30集'] }
     });
     assert.deepEqual(passcodeAttempts.sort(), [['locked', 'Ab12'], ['wrongcode', 'nope']], 'only listed, well-formed passcodes are tried, once');
+    const legacy = await worker.fetch(new Request('https://worker.test/api/resource/quark-status?id=locked&pwd=locked:Ab12'), {
+        QUARK_PASSCODE_ATTEMPTS: coordinator
+    }, { waitUntil() {} });
+    assert.deepEqual((await legacy.json()).passcodeRequired, ['locked']);
+    assert.deepEqual(passcodeAttempts.sort(), [['locked', 'Ab12'], ['wrongcode', 'nope']], 'legacy URL credentials are ignored');
+    const preflight = await worker.fetch(new Request('https://worker.test/api/resource/quark-status', { method: 'OPTIONS', headers: {
+        Origin: 'https://iplay.hackx64.eu.org', 'Access-Control-Request-Method': 'POST'
+    } }), {}, {});
+    assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
+
     assert.ok(!JSON.stringify(body).includes('tok-') && !JSON.stringify(body).includes('private'));
 
     // Without the new parameters the answer is unchanged.
@@ -156,9 +166,7 @@ test('a share refuses passcode guesses after two wrong ones, whoever asks', asyn
     };
     const probe = async (code, client) => {
         const writes = [];
-        const response = await worker.fetch(new Request(`https://worker.test/api/resource/quark-status?id=guessme&pwd=guessme:${code}`, {
-            headers: { 'cf-connecting-ip': client }
-        }), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
+        const response = await worker.fetch(checkRequest(['guessme'], [`guessme:${code}`], client), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
         await Promise.all(writes);
         return response.json();
     };
@@ -190,9 +198,7 @@ test('a passcode Quark never answered for is not remembered as needing one', asy
     };
     const probe = async () => {
         const writes = [];
-        const response = await worker.fetch(new Request('https://worker.test/api/resource/quark-status?id=busy1&pwd=busy1:Ab12', {
-            headers: { 'cf-connecting-ip': '198.51.100.9' }
-        }), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
+        const response = await worker.fetch(checkRequest(['busy1'], ['busy1:Ab12'], '198.51.100.9'), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
         await Promise.all(writes);
         return response.json();
     };
@@ -250,9 +256,7 @@ test('a passcode check that times out shortens its reservation instead of keepin
         throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
     };
     const writes = [];
-    const response = await worker.fetch(new Request('https://worker.test/api/resource/quark-status?id=slow1&pwd=slow1:Ab12', {
-        headers: { 'cf-connecting-ip': '198.51.100.21' }
-    }), { QUARK_PASSCODE_ATTEMPTS: binding }, { waitUntil(promise) { writes.push(promise); } });
+    const response = await worker.fetch(checkRequest(['slow1'], ['slow1:Ab12'], '198.51.100.21'), { QUARK_PASSCODE_ATTEMPTS: binding }, { waitUntil(promise) { writes.push(promise); } });
     await Promise.all(writes);
     assert.deepEqual((await response.json()).unknown, ['slow1']);
     assert.deepEqual(methods, ['/reserve:', '/settle:unanswered']);
@@ -272,9 +276,7 @@ test('a passcode Quark refused is not sent again, and the one it accepted is con
     };
     const probe = async (code, ip) => {
         const writes = [];
-        const response = await worker.fetch(new Request(`https://worker.test/api/resource/quark-status?id=twocodes&pwd=twocodes:${code}`, {
-            headers: { 'cf-connecting-ip': ip }
-        }), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
+        const response = await worker.fetch(checkRequest(['twocodes'], [`twocodes:${code}`], ip), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
         await Promise.all(writes);
         return response.json();
     };
