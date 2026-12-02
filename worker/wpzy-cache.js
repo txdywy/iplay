@@ -1,4 +1,5 @@
-import { createHttpError } from './core.js';
+import { AGGREGATE_SNAPSHOT_HOST, expireAggregateSnapshot, handleAggregateSnapshot } from './aggregate-snapshot.js';
+import { createHttpError, remainingDeadlineMs } from './core.js';
 import { QuarkPasscodeAttempts, QUARK_ATTEMPT_HOST } from './quark-attempts.js';
 
 // Keep the existing deployed class name. Unprefixed WPZY fingerprints and
@@ -9,8 +10,14 @@ export class WpzyCacheSession {
         this.state = state;
     }
 
+    async alarm() {
+        await expireAggregateSnapshot(this.state.storage);
+    }
+
     async fetch(request) {
-        if (new URL(request.url).hostname === QUARK_ATTEMPT_HOST) {
+        const host = new URL(request.url).hostname;
+        if (host === AGGREGATE_SNAPSHOT_HOST) return handleAggregateSnapshot(request, this.state.storage);
+        if (host === QUARK_ATTEMPT_HOST) {
             this.attempts ??= new QuarkPasscodeAttempts(this.state);
             return this.attempts.fetch(request);
         }
@@ -28,14 +35,15 @@ export class WpzyCacheSession {
     }
 }
 
-export function getWpzyCacheSession(binding, fingerprint) {
+export function getWpzyCacheSession(binding, fingerprint, deadline = null) {
     const stub = binding.getByName(fingerprint);
     // A coordination outage is a temporary 503 for the visitor, not a 500.
     return async (generation, revoked) => {
         let response;
         try {
-            response = await stub.fetch('https://wpzy-cache.internal/', generation === undefined ? undefined : {
-                method: 'POST',
+            const signal = globalThis.AbortSignal.timeout(remainingDeadlineMs(deadline, 1500));
+            response = await stub.fetch('https://wpzy-cache.internal/', generation === undefined ? { signal } : {
+                method: 'POST', signal,
                 body: JSON.stringify({ generation, revoked: Number(revoked) })
             });
         } catch {

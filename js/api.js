@@ -1,7 +1,7 @@
 /**
  * API 请求封装 - Cloudflare Worker 版本
  */
-import { RELEASE_VERSION } from './release.js?v=1.0.88';
+import { RELEASE_VERSION } from './release.js?v=1.0.89';
 
 const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
     ? 'http://localhost:8787'
@@ -267,9 +267,14 @@ export const ResourceAPI = {
     // `passcodes` ("id:code") are the codes the page listed; `content` also
     // reads each share's top level so an empty share can be told apart.
     async checkQuarkLinks(ids, options = {}, { passcodes = [], content = false } = {}) {
+        if (passcodes.length) {
+            return fetchWithTimeout(`${API_BASE}/api/resource/quark-status`, {
+                ...options, method: 'POST', cache: 'no-store',
+                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, content, passcodes })
+            }, QUARK_CHECK_TIMEOUT_MS);
+        }
         const params = new globalThis.URLSearchParams([
             ...ids.map(id => ['id', id]),
-            ...passcodes.map(entry => ['pwd', entry]),
             ...(content ? [['content', '1']] : [])
         ]);
         return fetchWithTimeout(`${API_BASE}/api/resource/quark-status?${params}`, { ...options, cache: 'no-store' }, QUARK_CHECK_TIMEOUT_MS);

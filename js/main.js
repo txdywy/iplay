@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.88';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.89';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.88';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.88';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.88';
-import { RELEASE_VERSION } from './release.js?v=1.0.88';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.88';
+} from './scorer.js?v=1.0.89';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.89';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.89';
+import { RELEASE_VERSION } from './release.js?v=1.0.89';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.89';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.88';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.88';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.88';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.88';
+} from './match.js?v=1.0.89';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.89';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.89';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.89';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -1447,7 +1447,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.88 named the listing post as well.
+    // Marks saved before 1.0.89 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -3021,7 +3021,9 @@ function renderAggregate(retry) {
     });
     const meta = data.meta || {};
     // A live region re-announces every write; write only when it changes.
-    const summary = aggregateSummaryText(meta, all.length - items.length);
+    const lastSuccess = aggregateState.fetchedAt ? new Date(aggregateState.fetchedAt).toLocaleTimeString() : '';
+    const status = aggregateState.error ? `本次聚合更新失败，显示上次结果${lastSuccess ? `（${lastSuccess}）` : ''} · ` : '';
+    const summary = status + aggregateSummaryText(meta, all.length - items.length);
     if (els.aggregateSummary.textContent !== summary) setText(els.aggregateSummary, summary);
     // Say why the list is empty: every share may already be listed above.
     const emptyLabel = all.length > 0 ? '聚合源找到的分享都已在上方其他来源中'
@@ -3094,7 +3096,8 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
     }
     const requestId = ++aggregateRequestSeq;
     const isNewest = () => isCurrent() && requestId === aggregateRequestSeq;
-    aggregateState = { queryKey, data: aggregateState?.queryKey === queryKey ? aggregateState.data : null, retry };
+    const previous = aggregateState?.queryKey === queryKey ? aggregateState : null;
+    aggregateState = { queryKey, data: previous?.data, fetchedAt: previous?.fetchedAt, retry };
     if (!aggregateState.data) renderAggregateLoading();
     try {
         const data = await ResourceAPI.aggregate(query, searchOptions, { refresh, resume, identity });
@@ -3103,15 +3106,17 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
             resetAggregateModule();
             return;
         }
-        aggregateState = { queryKey, data, retry };
+        aggregateState = { queryKey, data, retry, fetchedAt: Date.now() };
         renderAggregate(retry);
         updateResourceToolbar();
     } catch (error) {
         if (error?.name === 'AbortError' || !isNewest()) return;
         console.debug('Aggregate search skipped:', error);
         // Keep an earlier result if a refresh fails.
-        if (aggregateState?.data) renderAggregate(retry);
-        else renderAggregateError(retry);
+        if (aggregateState?.data) {
+            aggregateState.error = true;
+            renderAggregate(retry);
+        } else renderAggregateError(retry);
     }
 }
 

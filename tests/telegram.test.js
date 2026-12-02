@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { TelegramInbox } from '../worker/telegram-inbox.js';
 import worker from '../worker/_worker.js';
 import { logErrorMessage } from '../worker/core.js';
 import {
@@ -15,7 +17,8 @@ import {
 import { tmdbDetail } from './fixtures/tmdb.js';
 import { WPZY_EMPTY_SEARCH_HTML } from './fixtures/wpzy-search.js';
 
-const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ';
+// Reserved provider bot ID zero plus an explicit mock sentinel; cannot authenticate.
+const TOKEN = ['00000', 'MOCK_DO_NOT_USE_'.repeat(2)].join(':');
 const testAttempts = { getByName: () => ({
     fetch: async url => new URL(url).pathname === '/reserve' ? Response.json({ reservation: 'test-reservation' }) : new Response(null, { status: 204 })
 }) };
@@ -55,7 +58,12 @@ function setup(t, { tmdb = {}, resources = null, telegramFailures = {} } = {}) {
             const body = options.body ? JSON.parse(options.body) : {};
             const call = { method, body, path: parsed.pathname };
             telegram.push(call);
-            if (telegramFailures[method]) return Response.json({ ok: false, description: telegramFailures[method] }, { status: 400 });
+            if (typeof telegramFailures[method] === 'function') {
+                const failed = telegramFailures[method](call);
+                if (failed) return failed;
+            } else if (telegramFailures[method]) {
+                return Response.json({ ok: false, description: telegramFailures[method] }, { status: 400 });
+            }
             const result = call.result = method === 'getMe' ? { username: 'iplay_test_bot' }
                 : method === 'getWebhookInfo' ? { url: 'https://worker.test/telegram/webhook', pending_update_count: 0 }
                     : method === 'sendMessage' || method === 'sendPhoto' ? { message_id: 100 + telegram.length }
@@ -346,13 +354,22 @@ test('long URLs and escaped text never cut the HTML markup', () => {
     }, 0);
     assert.ok(text.length <= 4096);
     assert.equal((text.match(/<a /g) || []).length, (text.match(/<\/a>/g) || []).length, 'every link is closed');
-    assert.match(text, /链接过长未显示/);
+    for (let index = 0; index < 6; index++) {
+        const page = buildQuarkPage(detail, { quarkUrls: Array.from({ length: 6 }, (_, key) =>
+            ({ title: `分享${key}`, url: `${longUrl}${key}`, password: 'ab12', sourceUrl: `${longUrl}src` })) }, index);
+        assert.ok(page.text.includes(`分享${index}`));
+        assert.ok(page.text.includes(`${longUrl}${index}`));
+    }
     const shownLinks = (text.match(/🔗/g) || []).length;
     assert.equal(markup.inline_keyboard.flat().filter(entry => entry.copy_text).length, shownLinks, 'copy buttons match the links shown');
 
     const posts = buildPostPage(detail, { resources: Array.from({ length: 8 }, (_, index) => ({ title: `帖${index}`, url: `${longUrl}${index}` })) }, 0);
     assert.ok(posts.text.length <= 4096);
 
+    const allPosts = Array.from({ length: 9 }, (_, i) => ({ title: `条目${i + 1}`, url: `https://example.test/${'p'.repeat(1000)}/${i + 1}` }));
+    const shown = [0, 1, 2].flatMap(n => [...buildPostPage(detail, { resources: allPosts }, n).text
+        .matchAll(/>条目(\d+)<\/a>/g)].map(match => Number(match[1])));
+    assert.deepEqual(shown, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const escaped = escapeTruncated('"&<>'.repeat(2000), 3600);
     assert.ok(escaped.length <= 3600);
     assert.doesNotMatch(escaped, /&[a-z]*$/, 'no entity is cut in half');
@@ -602,4 +619,95 @@ test('opening or re-checking the aggregate search counts as a resource scan', as
     assert.ok(sent().length >= 3);
     // Paging reads the cache, so it only needs the ordinary limit.
     assert.deepEqual(limits.map(key => key.split(':').at(-1)), ['resource', 'resource', 'api']);
+});
+
+
+function alarmStorage(t) {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    let alarm = null;
+    return {
+        sql: { exec(query, ...params) {
+            const statement = db.prepare(query);
+            if (/^SELECT\b|\bRETURNING\b/i.test(query.trim())) {
+                const rows = statement.all(...params);
+                return { toArray: () => rows, one: () => rows[0], *[Symbol.iterator]() { yield* rows; } };
+            }
+            statement.run(...params);
+            return [];
+        } },
+        transactionSync(run) { return run(); },
+        async getAlarm() { return alarm; },
+        async setAlarm(when) { alarm = when; },
+        trigger() { alarm = null; }
+    };
+}
+
+test('durable Telegram retry edits the original placeholder after a restart', async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    let edits = 0;
+    const { sent } = setup(t, { telegramFailures: {
+        editMessageText() {
+            if (++edits <= 1) throw new Error('temporary failure editing a message');
+            return null;
+        }
+    } });
+    const storage = alarmStorage(t);
+    const waits = [];
+    const ctx = { storage, waitUntil(promise) { waits.push(promise); } };
+    const update = callback('ro|tv|106841');
+    let inbox = new TelegramInbox(ctx, ENV);
+    const binding = { getByName: () => ({ fetch(url, options) { return inbox.fetch(new Request(url, options)); } }) };
+    const env = { ...ENV, TELEGRAM_INBOX: binding, ENVIRONMENT: 'production' };
+
+    assert.deepEqual(await (await deliver(update, env)).json(), { ok: true, duplicate: false });
+    assert.deepEqual(await (await deliver(update, env)).json(), { ok: true, duplicate: true });
+    assert.equal(sent().length, 0, 'webhook acknowledges receipt without sending the reply');
+    now = await storage.getAlarm();
+    storage.trigger();
+    await inbox.alarm();
+    await Promise.all(waits.splice(0));
+    assert.equal(sent().filter(call => call.method === 'sendMessage').length, 1);
+    assert.equal(edits, 1);
+
+    inbox = new TelegramInbox(ctx, ENV);
+    now = await storage.getAlarm();
+    storage.trigger();
+    await inbox.alarm();
+    await Promise.all(waits.splice(0));
+    assert.equal(sent().filter(call => call.method === 'sendMessage').length, 1, 'the pending placeholder is not sent again');
+    assert.equal(edits, 2, 'the retry edited the original message instead');
+    assert.equal(new Set(sent().filter(call => call.method === 'editMessageText').map(call => call.body.message_id)).size, 1);
+    assert.deepEqual(await (await deliver(update, env)).json(), { ok: true, duplicate: true });
+});
+
+test('a possibly delivered Telegram send is never repeated automatically', async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const { sent } = setup(t, { telegramFailures: {
+        sendMessage() { throw new Error('socket closed after submitting a message'); }
+    } });
+    const storage = alarmStorage(t);
+    const ctx = { storage, waitUntil() {} };
+    const inbox = new TelegramInbox(ctx, ENV);
+    const update = textMessage('/help');
+    const binding = { getByName: () => ({ fetch(url, options) { return inbox.fetch(new Request(url, options)); } }) };
+    const env = { ...ENV, TELEGRAM_INBOX: binding, ENVIRONMENT: 'production' };
+    assert.equal((await deliver(update, env)).status, 200);
+    now = await storage.getAlarm();
+    storage.trigger();
+    await inbox.alarm();
+    assert.equal(sent().length, 1);
+    assert.ok(await storage.getAlarm() - now > 24 * 60 * 60_000, 'only dedupe cleanup remains; no retry for a possibly delivered send');
+    assert.equal((await (await deliver(update, env)).json()).duplicate, true);
+    assert.equal(sent().length, 1);
+});
+
+test('production webhook does not acknowledge an unpersisted update', async () => {
+    const update = textMessage('/help');
+    const env = { ...ENV, ENVIRONMENT: 'production' };
+    assert.equal((await deliver(update, env)).status, 503);
+    const failed = { getByName: () => ({ fetch: async () => new Response(null, { status: 503 }) }) };
+    assert.equal((await deliver(update, { ...env, TELEGRAM_INBOX: failed })).status, 503);
 });

@@ -12,7 +12,8 @@ import {
     isObject,
     jsonResponse,
     logErrorMessage,
-    logEvent
+    logEvent,
+    readJsonWithLimit
 } from './core.js';
 import {
     handleDoubanDetail,
@@ -94,16 +95,19 @@ function withCors(response, request, env) {
     });
 }
 
+export { TelegramInbox } from './telegram-inbox.js';
 export { WpzyCacheSession } from "./wpzy-cache.js";
 
 export default {
     async fetch(request, env, ctx) {
+        const requestPath = new URL(request.url).pathname.replace(/\/+$/, "");
+        const quarkStatusPath = requestPath === "/api/resource/quark-status";
         if (request.method === "OPTIONS") {
             return new Response(null, {
                 headers: {
                     ...getCorsHeaders(request, env),
                     "Vary": "Origin",
-                    "Access-Control-Allow-Methods": "GET, OPTIONS",
+                    "Access-Control-Allow-Methods": quarkStatusPath ? "GET, POST, OPTIONS" : "GET, OPTIONS",
                     "Access-Control-Allow-Headers": "Content-Type",
                     "Access-Control-Max-Age": "86400",
                     "X-iPlay-Version": RELEASE_VERSION,
@@ -111,7 +115,6 @@ export default {
             });
         }
 
-        const requestPath = new URL(request.url).pathname.replace(/\/+$/, "");
         // Telegram posts updates from shared IPs; the webhook authenticates
         // with its secret header and rate-limits per Telegram user instead.
         if (requestPath === TELEGRAM_WEBHOOK_PATH) {
@@ -123,7 +126,7 @@ export default {
             }
         }
 
-        if (request.method !== "GET" && requestPath !== TELEGRAM_SETUP_PATH) {
+        if (request.method !== "GET" && requestPath !== TELEGRAM_SETUP_PATH && !(quarkStatusPath && request.method === "POST")) {
             return withCors(jsonResponse({ error: "Method Not Allowed" }, 405, {
                 Allow: "GET, OPTIONS"
             }), request, env);
@@ -182,11 +185,27 @@ export default {
                 return withCors(await handleDoubanDetail(url.searchParams.get("id"), ctx), request, env);
             }
 
-            if (path === "/api/resource/quark-status") {
-                return withCors(await handleQuarkStatus(url.searchParams.getAll("id"), ctx, {
-                    passcodes: url.searchParams.getAll("pwd"),
-                    attempts: env.QUARK_PASSCODE_ATTEMPTS,
-                    content: url.searchParams.get("content") === "1"
+            if (quarkStatusPath) {
+                let ids = url.searchParams.getAll("id");
+                let content = url.searchParams.get("content") === "1";
+                let passcodes = [];
+                if (request.method === "POST") {
+                    let body;
+                    try {
+                        if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") || "")) throw new Error();
+                        body = await readJsonWithLimit(request, 4096);
+                        if (!isObject(body) || !Array.isArray(body.ids) || !body.ids.every(id => typeof id === "string")
+                            || (body.passcodes !== undefined && (!Array.isArray(body.passcodes) || !body.passcodes.every(code => typeof code === "string")))
+                            || (body.content !== undefined && typeof body.content !== "boolean")) throw new Error();
+                    } catch {
+                        return withCors(jsonResponse({ error: "Invalid Quark check request" }, 400), request, env);
+                    }
+                    ({ ids, content = false, passcodes = [] } = body);
+                }
+                // Old cached frontend builds can still check IDs over GET.
+                // Never submit a credential supplied on a request URL.
+                return withCors(await handleQuarkStatus(ids, ctx, {
+                    passcodes, attempts: env.QUARK_PASSCODE_ATTEMPTS, content
                 }), request, env);
             }
 

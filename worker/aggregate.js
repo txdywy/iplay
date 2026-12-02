@@ -3,6 +3,7 @@ import {
     isDeadlineExpired, isObject, jsonResponse, logErrorMessage, logEvent, readJsonWithLimit,
     releaseUpstreamResponse, remainingDeadlineMs, serveCachedJson, withInFlight
 } from './core.js';
+import { openAggregateSnapshot } from './aggregate-snapshot.js';
 import { probeQuarkShare } from './quark-share.js';
 import {
     createResourceTitleMatcher, getResourceTitleAliases, isValidQuarkPassword, parseQuarkUrl,
@@ -407,8 +408,13 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
     }
     const sources = getPansouSources(env);
     const cacheKey = new Request(`https://aggregate-search-v3-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
-    const cached = refresh ? null : await serveCachedJson(cacheKey);
-    const snapshot = await cached?.json().catch(() => null);
+    const coordinator = await openAggregateSnapshot(env?.AGGREGATE_SNAPSHOT, cacheKey.url);
+    let snapshot = null;
+    let revision = null;
+    if (!refresh) {
+        if (coordinator) ({ revision, snapshot } = await coordinator.read().catch(() => ({ revision: null, snapshot: null })));
+        else snapshot = await (await serveCachedJson(cacheKey))?.json().catch(() => null);
+    }
     if (cacheOnly && !snapshot) {
         return jsonResponse({ error: '聚合结果已过期，请重新搜索。' }, 410, { 'Cache-Control': 'no-store' });
     }
@@ -418,19 +424,18 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
     const response = await withInFlight(ctx, `aggregate:${cacheKey.url}:${refresh ? 'refresh' : resume ? 'resume' : ''}`, async () => {
         try {
             const deadline = createDeadline(Math.min(timeoutMs, TOTAL_TIMEOUT_MS));
+            const generation = coordinator ? await coordinator.begin().catch(() => null) : null;
             let state = snapshot?.state;
-            // A resume also asks again an index that failed the first time.
-            // The shares already checked are then checked afresh as well, so
-            // no verdict outlives the snapshot it came from.
-            if (state && Object.values(state.providers || {}).some(provider => provider.status !== 'ok')) state = null;
-            if (!state) {
+            const failedNames = state && Object.keys(state.providers).filter(name => state.providers[name].status !== 'ok');
+            if (!state || failedNames.length) {
+                const previous = state;
                 const indexes = {
                     ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, query, sources, deadline) } } : {}),
                     ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(query, deadline) } } : {})
                 };
                 // The alias lookup is bounded and cached; it must not delay the search.
                 const aliasesTask = getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
-                const indexesResult = await Promise.all(Object.entries(indexes).map(async ([name, index]) => {
+                const indexesResult = await Promise.all(Object.entries(indexes).filter(([name]) => !previous || failedNames.includes(name)).map(async ([name, index]) => {
                     // An index counts as down after two different searches failed
                     // within the window, so one hard query cannot block everyone.
                     const downKey = new Request(`https://aggregate-index-down-v3.local/?base=${encodeURIComponent(index.key)}`);
@@ -449,19 +454,35 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                     }
                 }));
                 const successful = indexesResult.filter(index => index.status === 'ok');
-                if (!successful.length) {
+                if (!successful.length && !previous) {
                     if (indexesResult.every(index => index.status === 'cooldown')) {
                         return jsonResponse({ error: '聚合源刚刚没有响应，请稍后重试。' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '60' });
                     }
                     throw indexesResult.find(index => index.error).error;
                 }
-                const providers = Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }]));
+                const providers = { ...previous?.providers, ...Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }])) };
                 const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
-                const aliases = await aliasesTask;
+                const aliases = previous?.aliases || await aliasesTask;
                 const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-                const candidates = selectCandidates(items, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
-                const found = successful.reduce((sum, index) => sum + index.items.length, 0);
-                state = { candidates, providers, found, aliases, createdAt: Date.now() };
+                const added = selectCandidates(items, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
+                const byId = new Map((previous?.candidates || []).map(item => [item.id, item]));
+                const priorChecks = new Map(previous?.checked || []);
+                for (const item of added) {
+                    const old = byId.get(item.id);
+                    if (!old && byId.size >= MAX_CANDIDATES) continue;
+                    if (!old) byId.set(item.id, item);
+                    else if (item.credential && !old.credential) {
+                        byId.set(item.id, { ...old, credential: item.credential, alternate: item.alternate });
+                        priorChecks.delete(item.id);
+                    } else if (item.credential && old.credential
+                        && item.credential.password !== old.credential.password && !old.alternate) {
+                        byId.set(item.id, { ...old, alternate: item.credential });
+                        if (priorChecks.get(item.id)?.status === 'passcode_mismatch') priorChecks.delete(item.id);
+                    }
+                }
+                const found = Object.values(providers).reduce((sum, provider) => sum + provider.found, 0);
+                state = { candidates: [...byId.values()], providers, found, aliases,
+                    createdAt: previous?.createdAt || Date.now(), checked: [...priorChecks] };
             }
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
@@ -476,7 +497,14 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             const seconds = Math.min(partial ? CACHE_SECONDS_PARTIAL : CACHE_SECONDS_VERIFIED, CACHE_SECONDS_VERIFIED - age);
             if (seconds > 0) {
                 body.meta.cacheExpiresAt = Date.now() + seconds * 1000;
-                cacheJson(ctx, cacheKey, { body, state: { ...state, checked: [...checked] } }, seconds);
+                const next = { body, state: { ...state, checked: [...checked] } };
+                if (coordinator && generation !== null && (refresh || revision !== null)) {
+                    // Ordinary and resumed requests amend only the exact snapshot
+                    // they read; a competing successor wins even if this run
+                    // obtained a later ticket while still basing work on old data.
+                    await coordinator.publish(generation, revision, body.meta.cacheExpiresAt, next).catch(error =>
+                        logEvent('warn', 'aggregate_snapshot_publish_failed', { error: logErrorMessage(error) }));
+                } else if (!coordinator) cacheJson(ctx, cacheKey, next, seconds);
             }
             return jsonResponse(body);
         } catch (error) {

@@ -723,3 +723,18 @@ test('a resume never keeps verdicts longer than a fresh search would', async t =
     const resumed = await (await aggregate(world, '测试剧', { extra: '&id=1&type=tv&year=2023&resume=1' })).json();
     assert.ok(resumed.meta.cacheExpiresAt - now <= 60_000, 'ten minutes after the first search at most');
 });
+
+
+test('continuing verification progresses while a second provider stays unavailable', async t => {
+    const entries = Array.from({ length: 25 }, (_, i) => [`fixture-${i}`, { title: '测试剧', entries: ['测试剧.mp4'] }]);
+    const world = mockWorld(t, { pansou: entries.map(([id]) => post(id, '测试剧 (2023)')),
+        pansousuo: () => new Response(null, { status: 503 }), shares: Object.fromEntries(entries) });
+    const env = { PANSOUSUO_SEARCH: '1' };
+    const initial = await (await aggregate(world, '测试剧', { env })).json();
+    const resumed = await (await aggregate(world, '测试剧', { env, extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.equal(initial.meta.unchecked, 9);
+    assert.equal(resumed.meta.unchecked, 0);
+    assert.equal(resumed.meta.verified, 25);
+    assert.equal(resumed.meta.providers.pansousuo.status, 'failed');
+    assert.equal(world.calls.pansou.length, 1);
+});

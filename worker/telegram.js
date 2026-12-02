@@ -1,7 +1,7 @@
 /**
  * Telegram bot: the web page's search, detail, actor and Quark resource flows
  * over chat messages and inline buttons. Telegram delivers updates to
- * POST /telegram/webhook; the bot answers with Bot API calls from waitUntil.
+ * POST /telegram/webhook; a durable inbox records production updates before ACK.
  */
 
 import { calculateRecommendationScore, getRecommendationLabel, normalizeGenres } from '../js/scorer.js';
@@ -22,6 +22,7 @@ import { handleAggregateSearch } from './aggregate.js';
 import { handleResourceSearch } from './resources.js';
 import { handleTmdbDetail, handleTmdbPersonSearch, handleTmdbSearch } from './tmdb.js';
 import { handleWikiZh } from './wiki.js';
+import { enqueueTelegramUpdate, TELEGRAM_EFFECT } from './telegram-inbox.js';
 
 export const TELEGRAM_WEBHOOK_PATH = "/telegram/webhook";
 export const TELEGRAM_SETUP_PATH = "/telegram/setup";
@@ -137,7 +138,21 @@ export async function handleTelegramWebhook(request, env, ctx) {
         return jsonResponse({ error: "Invalid update" }, 400);
     }
 
-    // Telegram resends an update it believes failed. Skip one this isolate has
+    if (!Number.isSafeInteger(update?.update_id) || update.update_id <= 0) {
+        return jsonResponse({ error: "Invalid update ID" }, 400);
+    }
+    if (env.TELEGRAM_INBOX) {
+        try {
+            const receipt = await enqueueTelegramUpdate(env.TELEGRAM_INBOX, getTelegramToken(env).split(':')[0], update);
+            if (receipt.ok) return receipt;
+        } catch (error) {
+            logEvent("warn", "telegram_inbox_enqueue_failed", { error: logErrorMessage(error) });
+        }
+        return jsonResponse({ error: "Telegram inbox unavailable" }, 503, { "Retry-After": "5" });
+    }
+    if (env.ENVIRONMENT === "production") return jsonResponse({ error: "Telegram inbox unavailable" }, 503);
+
+    // Local mode without a configured Durable Object. Telegram resends an update it believes failed. Skip one this isolate has
     // already taken so the user does not get two replies or two scans.
     if (isDuplicateUpdate(update?.update_id)) return jsonResponse({ ok: true, duplicate: true });
 
@@ -228,6 +243,13 @@ export async function handleTelegramSetup(request, env) {
 // Bot API client
 
 async function callTelegram(env, method, payload, timeoutMs = TELEGRAM_TIMEOUT_MS, allowRetry = true) {
+    if (env[TELEGRAM_EFFECT] && (method === "sendMessage" || method === "sendPhoto")) {
+        return env[TELEGRAM_EFFECT](method, payload, () => callTelegramOnce(env, method, payload, timeoutMs, allowRetry));
+    }
+    return callTelegramOnce(env, method, payload, timeoutMs, allowRetry);
+}
+
+async function callTelegramOnce(env, method, payload, timeoutMs, allowRetry) {
     const token = getTelegramToken(env);
     if (!token) throw new Error("Telegram bot token is not configured");
     const response = await fetchUpstream(`${TELEGRAM_API}/bot${token}/${method}`, {
@@ -247,12 +269,15 @@ async function callTelegram(env, method, payload, timeoutMs = TELEGRAM_TIMEOUT_M
         const retryAfter = Number(data?.parameters?.retry_after);
         if (allowRetry && response.status === 429 && retryAfter > 0 && retryAfter <= TELEGRAM_MAX_RETRY_AFTER_SECONDS) {
             await new Promise(resolve => setTimeout(resolve, retryAfter * 1000));
-            return callTelegram(env, method, payload, timeoutMs, false);
+            return callTelegramOnce(env, method, payload, timeoutMs, false);
         }
         const description = typeof data?.description === "string" ? data.description.slice(0, 200) : `HTTP ${response.status}`;
         const error = new Error(`Telegram ${method} failed: ${description}`);
         error.publicMessage = description;
         error.telegramDescription = description;
+        // Only an explicit Bot API rejection establishes that no message was
+        // sent; a timeout or generic upstream 5xx can be ambiguous.
+        error.telegramDefinitive = data?.ok === false && response.status >= 400 && response.status < 500;
         if (response.status === 429) error.status = 429;
         throw error;
     }
@@ -585,13 +610,13 @@ async function handleCallbackQuery(query, env, ctx) {
                 return await sendDetailCard(chat, env, ctx, args[0], args[1], args[2] ? Number(args[2]) : null);
             case "ro":
                 await answer("正在扫描资源，通常需要 5–15 秒…");
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: null });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: null, startedAt });
             case "rf":
                 await answer("正在重新扫描…");
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, startedAt });
             case "r":
                 await answer();
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true, startedAt });
             case "rp":
                 await answer();
                 return await showPostPage(chat, env, ctx, editableId, args);
@@ -624,6 +649,9 @@ async function handleCallbackQuery(query, env, ctx) {
         }
     } catch (error) {
         logEvent("warn", "telegram_action_failed", { action, error: logErrorMessage(error) });
+        // The inbox can replay an idempotent edit after a temporary failure.
+        // Do not create a second generic error message beside the placeholder.
+        if (env[TELEGRAM_EFFECT] && (!error.telegramDefinitive || error.status === 429)) throw error;
         await answer();
         return chat.send(`😵 操作失败：${escapeHtml(describeError(error))}`);
     }
@@ -867,57 +895,70 @@ function htmlLink(url, label) {
     return `<a href="${escapeHtml(url)}">${escapeHtml(label)}</a>`;
 }
 
-/**
- * Append entries while the page stays inside Telegram's message limit, so a
- * few very long URLs can never cut the markup mid-tag. Returns the count used.
- */
-function appendWithinBudget(lines, blocks) {
-    let used = lines.join("\n").length;
-    let count = 0;
-    for (const block of blocks) {
-        const size = block.join("\n").length + 2;
-        if (used + size > PAGE_TEXT_BUDGET) break;
-        lines.push("", ...block);
+// Pack the rendering before computing page numbers. Use the same packing for
+// every page request so a full message cannot hide records before the next
+// fixed-size page. Reserve space for status lines that follow the records.
+function packTelegramPages(entries, header, maxEntries, render) {
+    const allowance = PAGE_TEXT_BUDGET - header.join("\n").length - 400;
+    const pages = [[]];
+    let used = 0;
+    entries.forEach((item, index) => {
+        const number = index + 1;
+        let block = render(item, number);
+        let size = block.join("\n").length + 2;
+        if (size > allowance) {
+            block = render(item, number, true);
+            size = block.join("\n").length + 2;
+        }
+        if (size > allowance) {
+            block = [`${number}. 原链接过长，请在网页版查看该条目。`];
+            size = block.join("\n").length + 2;
+        }
+        let page = pages.at(-1);
+        if (page.length && (page.length >= maxEntries || used + size > allowance)) {
+            pages.push(page = []);
+            used = 0;
+        }
+        page.push({ item, number, block });
         used += size;
-        count += 1;
-    }
-    return count;
+    });
+    return pages;
+}
+
+function pageFrom(pages, requested) {
+    const current = Math.min(Math.max(0, Math.floor(requested) || 0), pages.length - 1);
+    return { current, totalPages: pages.length, entries: pages[current] };
 }
 
 export function buildQuarkPage(detail, result, page, { stale = false } = {}) {
     const items = Array.isArray(result?.quarkUrls) ? result.quarkUrls.filter(item => safeHttpUrl(item?.url)) : [];
     const posts = collectPosts(result);
-    const totalPages = Math.max(1, Math.ceil(items.length / QUARK_PAGE_SIZE));
-    const current = Math.min(Math.max(0, Math.floor(page) || 0), totalPages - 1);
-    const pageItems = items.slice(current * QUARK_PAGE_SIZE, (current + 1) * QUARK_PAGE_SIZE);
-
     const lines = [resourceHeader(detail, "夸克资源")];
-    let shown = 0;
-    if (items.length === 0) {
+    if (items.length) lines.push(`共 ${items.length} 个分享链接`);
+    const pages = packTelegramPages(items, lines, QUARK_PAGE_SIZE, (item, number, compact) => {
+        const url = safeHttpUrl(item.url);
+        const source = safeHttpUrl(item.sourceUrl);
+        return [
+            `${number}. ${escapeHtml(truncate(item.title || item.sourceTitle || "夸克网盘分享", 90))}`,
+            `🔗 ${htmlLink(url, truncate(url, VISIBLE_URL_LENGTH))}`,
+            item.password ? `🔑 提取码：<code>${escapeHtml(item.password)}</code>`
+                : item.passwordConflict ? "🔑 提取码有多个候选，请到原帖确认" : null,
+            source && !compact ? `📄 ${htmlLink(source, "来源帖子")}` : null
+        ].filter(Boolean);
+    });
+    const { current, totalPages, entries } = pageFrom(pages, page);
+    if (!items.length) {
         lines.push("", posts.length
             ? `暂未提取到夸克链接，但找到 ${posts.length} 个资源帖，可点下方按钮查看。`
             : "暂未发现资源。可以稍后点“重新扫描”再试。");
-    } else {
-        lines.push(`共 ${items.length} 个分享链接`);
-        shown = appendWithinBudget(lines, pageItems.map((item, index) => {
-            const url = safeHttpUrl(item.url);
-            const source = safeHttpUrl(item.sourceUrl);
-            return [
-                `${current * QUARK_PAGE_SIZE + index + 1}. ${escapeHtml(truncate(item.title || item.sourceTitle || "夸克网盘分享", 90))}`,
-                `🔗 ${htmlLink(url, truncate(url, VISIBLE_URL_LENGTH))}`,
-                item.password ? `🔑 提取码：<code>${escapeHtml(item.password)}</code>`
-                    : item.passwordConflict ? "🔑 提取码有多个候选，请到原帖确认" : null,
-                source ? `📄 ${htmlLink(source, "来源帖子")}` : null
-            ].filter(Boolean);
-        }));
-        if (shown < pageItems.length) lines.push("", `（本页另有 ${pageItems.length - shown} 条链接过长未显示，可到资源帖查看）`);
     }
+    for (const { block } of entries) lines.push("", ...block);
     const notice = describeResourceProviders(result?.resourceMeta || result);
     if (notice) lines.push("", notice);
     if (stale) lines.push("", "⚠️ 本次重新扫描失败，显示的是之前的结果。");
 
-    const copyButtons = pageItems.slice(0, shown)
-        .map((item, index) => item.password ? { text: `📋 复制提取码 ${current * QUARK_PAGE_SIZE + index + 1}`, copy_text: { text: item.password } } : null)
+    const copyButtons = entries
+        .map(({ item, number }) => item.password ? { text: `📋 复制提取码 ${number}`, copy_text: { text: item.password } } : null)
         .filter(Boolean);
     const copyRows = [];
     for (let index = 0; index < copyButtons.length; index += 2) copyRows.push(copyButtons.slice(index, index + 2));
@@ -940,22 +981,27 @@ function resourceRetryKeyboard(detail) {
     return keyboard([[button("🔄 重新扫描", "rf", detail.mediaType, detail.id)]]);
 }
 
-async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false } = {}) {
+async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false, startedAt = Date.now() } = {}) {
     const detail = await getDetail(env, ctx, mediaType, id);
     // Every state of the message keeps a rescan button: if the Worker is cut
     // off mid-scan, the placeholder must not become a dead end.
     const retryMarkup = resourceRetryKeyboard(detail);
     let targetId = messageId;
     if (!targetId && !cacheOnly) {
-        const placeholder = await chat.send(`${resourceHeader(detail, "夸克资源")}\n\n⏳ 正在扫描资源索引和论坛帖子…`, retryMarkup);
+        const placeholder = await chat.send(`${resourceHeader(detail, "夸克资源")}\n\n⏳ 正在扫描资源索引和论坛帖子…`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS);
         targetId = placeholder?.message_id ?? null;
     } else if (refresh) {
-        await chat.edit(targetId, `${resourceHeader(detail, "夸克资源")}\n\n⏳ 正在重新扫描…`, retryMarkup).catch(() => null);
+        await chat.edit(targetId, `${resourceHeader(detail, "夸克资源")}\n\n⏳ 正在重新扫描…`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS).catch(() => null);
     }
-    const show = (text, markup) => (targetId ? chat.edit(targetId, text, markup) : chat.send(text, markup));
+    const show = (text, markup) => {
+        const timeout = Math.min(TELEGRAM_QUICK_TIMEOUT_MS, Math.max(1, 29_000 - (Date.now() - startedAt)));
+        return targetId ? chat.edit(targetId, text, markup, timeout) : chat.send(text, markup, timeout);
+    };
 
     try {
-        const response = await getResources(env, ctx, detail, { refresh, cacheOnly });
+        const remaining = 24_000 - (Date.now() - startedAt);
+        if (remaining <= 0 && !cacheOnly) return show(`${resourceHeader(detail, "夸克资源")}\n\n扫描等待过久，请重试。`, retryMarkup);
+        const response = await getResources(env, ctx, detail, { refresh, cacheOnly, timeoutMs: Math.max(1, remaining) });
         if (response.status === 410) {
             const { error } = await response.json();
             return await show(`${resourceHeader(detail, "夸克资源")}\n\n${escapeHtml(error)}`, retryMarkup);
@@ -989,10 +1035,6 @@ function aggregateSourceLabel(source) {
 export function buildAggregatePage(detail, data, page) {
     const items = Array.isArray(data?.results) ? data.results.filter(item => safeHttpUrl(item?.url)) : [];
     const meta = data?.meta || {};
-    const totalPages = Math.max(1, Math.ceil(items.length / AGGREGATE_PAGE_SIZE));
-    const current = Math.min(Math.max(0, Math.floor(page) || 0), totalPages - 1);
-    const pageItems = items.slice(current * AGGREGATE_PAGE_SIZE, (current + 1) * AGGREGATE_PAGE_SIZE);
-
     const lines = [resourceHeader(detail, "聚合搜索（已核验）")];
     const summary = [`聚合源返回 ${Number(meta.found) || 0} 条，标题匹配 ${Number(meta.matched) || 0} 条，通过核验 ${Number(meta.verified) || 0} 条`];
     if (Number(meta.hiddenCount) > 0) summary.push(`已隐藏 ${Number(meta.hiddenCount)} 条失效、受限或非影视的分享`);
@@ -1000,33 +1042,32 @@ export function buildAggregatePage(detail, data, page) {
     if (Number(meta.unchecked) > 0) summary.push(`${Number(meta.unchecked)} 条待核验`);
     lines.push(summary.join("；"));
 
-    let shown = 0;
+    const pages = packTelegramPages(items, lines, AGGREGATE_PAGE_SIZE, (item, number, compact) => {
+        const url = safeHttpUrl(item.url);
+        const names = (Array.isArray(item.entries) ? item.entries : []).slice(0, 2)
+            .map(entry => `${truncate(String(entry?.name || ""), 40)}${entry?.dir ? "/" : ""}`).filter(Boolean);
+        const more = Number(item.totalItems) > names.length ? ` 等 ${Number(item.totalItems)} 项` : "";
+        const origin = [aggregateSourceLabel(item.source), typeof item.datetime === "string" ? item.datetime.slice(0, 10) : ""]
+            .filter(Boolean).join(" · ");
+        return [
+            `${number}. ${escapeHtml(truncate(item.shareTitle || item.title || "夸克网盘分享", 90))}`,
+            `🔗 ${htmlLink(url, truncate(url, VISIBLE_URL_LENGTH))}`,
+            item.password ? `🔑 提取码：<code>${escapeHtml(item.password)}</code>${item.passcodeVerified ? "（已核验）" : ""}` : null,
+            `${AGGREGATE_STATUS_TEXT[item.status] || AGGREGATE_STATUS_TEXT.unknown}${item.contentMatch ? " · 内容匹配" : ""}`,
+            names.length && !compact ? `📁 ${escapeHtml(names.join("、"))}${more}` : null,
+            origin && !compact ? `📌 ${escapeHtml(origin)}` : null
+        ].filter(Boolean);
+    });
+    const { current, totalPages, entries } = pageFrom(pages, page);
     if (items.length === 0) {
         lines.push("", Number(meta.matched) > 0
             ? "匹配到的分享暂时都无法访问，已为你隐藏。"
             : "聚合源暂未找到这部作品的夸克分享，可以稍后点“重新搜索”再试。");
-    } else {
-        shown = appendWithinBudget(lines, pageItems.map((item, index) => {
-            const url = safeHttpUrl(item.url);
-            const names = (Array.isArray(item.entries) ? item.entries : []).slice(0, 2)
-                .map(entry => `${truncate(String(entry?.name || ""), 40)}${entry?.dir ? "/" : ""}`).filter(Boolean);
-            const more = Number(item.totalItems) > names.length ? ` 等 ${Number(item.totalItems)} 项` : "";
-            const origin = [aggregateSourceLabel(item.source), typeof item.datetime === "string" ? item.datetime.slice(0, 10) : ""]
-                .filter(Boolean).join(" · ");
-            return [
-                `${current * AGGREGATE_PAGE_SIZE + index + 1}. ${escapeHtml(truncate(item.shareTitle || item.title || "夸克网盘分享", 90))}`,
-                `🔗 ${htmlLink(url, truncate(url, VISIBLE_URL_LENGTH))}`,
-                item.password ? `🔑 提取码：<code>${escapeHtml(item.password)}</code>${item.passcodeVerified ? "（已核验）" : ""}` : null,
-                `${AGGREGATE_STATUS_TEXT[item.status] || AGGREGATE_STATUS_TEXT.unknown}${item.contentMatch ? " · 内容匹配" : ""}`,
-                names.length ? `📁 ${escapeHtml(names.join("、"))}${more}` : null,
-                origin ? `📌 ${escapeHtml(origin)}` : null
-            ].filter(Boolean);
-        }));
-        if (shown < pageItems.length) lines.push("", `（本页另有 ${pageItems.length - shown} 条内容过长未显示）`);
     }
+    for (const { block } of entries) lines.push("", ...block);
 
-    const copyButtons = pageItems.slice(0, shown)
-        .map((item, index) => item.password ? { text: `📋 复制提取码 ${current * AGGREGATE_PAGE_SIZE + index + 1}`, copy_text: { text: item.password } } : null)
+    const copyButtons = entries
+        .map(({ item, number }) => item.password ? { text: `📋 复制提取码 ${number}`, copy_text: { text: item.password } } : null)
         .filter(Boolean);
     const copyRows = [];
     for (let index = 0; index < copyButtons.length; index += 2) copyRows.push(copyButtons.slice(index, index + 2));
@@ -1062,7 +1103,10 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
         if (remaining <= 0) return null;
         const timeout = Math.min(TELEGRAM_QUICK_TIMEOUT_MS, remaining);
         const reply = targetId ? chat.edit(targetId, text, markup, timeout) : chat.send(text, markup, timeout);
-        return reply.catch(error => logEvent("warn", "telegram_aggregate_reply_failed", { error: logErrorMessage(error) }));
+        return reply.catch(error => {
+            logEvent("warn", "telegram_aggregate_reply_failed", { error: logErrorMessage(error) });
+            if (env[TELEGRAM_EFFECT]) throw error;
+        });
     };
 
     try {
@@ -1094,14 +1138,14 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
 
 export function buildPostPage(detail, result, page) {
     const posts = collectPosts(result);
-    const totalPages = Math.max(1, Math.ceil(posts.length / POST_PAGE_SIZE));
-    const current = Math.min(Math.max(0, Math.floor(page) || 0), totalPages - 1);
     const lines = [resourceHeader(detail, `资源帖（${posts.length}）`)];
-    if (posts.length === 0) lines.push("", "暂无资源帖。");
-    appendWithinBudget(lines, posts.slice(current * POST_PAGE_SIZE, (current + 1) * POST_PAGE_SIZE).map((post, index) => {
+    if (!posts.length) lines.push("", "暂无资源帖。");
+    const pages = packTelegramPages(posts, lines, POST_PAGE_SIZE, (post, number, compact) => {
         const url = safeHttpUrl(post.url);
-        return [`${current * POST_PAGE_SIZE + index + 1}. ${htmlLink(url, truncate(post.title || url, 90))}`];
-    }));
+        return [`${number}. ${htmlLink(url, compact ? '查看原帖' : truncate(post.title || url, 90))}`];
+    });
+    const { current, totalPages, entries } = pageFrom(pages, page);
+    for (const { block } of entries) lines.push("", ...block);
     const markup = keyboard([
         paginationRow(current, totalPages, next => callbackData("rp", detail.mediaType, detail.id, next)),
         [button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]

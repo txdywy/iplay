@@ -32,7 +32,8 @@ const modules = await Promise.all([
 })));
 const checks = [];
 const runtimeCookie = 'bbs_token=runtime-wpzy-secret; bbs_sid=runtime-wpzy-sid';
-const telegramToken = '123456789:RuntimeTelegramTokenForWorkerdTests00';
+// Reserved provider bot ID zero plus an explicit mock sentinel; cannot authenticate.
+const telegramToken = ['00000', 'MOCK_DO_NOT_USE_'.repeat(2)].join(':');
 const telegramCalls = [];
 const bindings = { ...productionConfig.bindings, TMDB_ACCESS_TOKEN: 'runtime-test-bearer', WPZY_COOKIE: runtimeCookie, TELEGRAM_BOT_TOKEN: telegramToken };
 let wpzyMode = 'public';
@@ -261,10 +262,24 @@ try {
     for (let waited = 0; !telegramCalls.some(call => call.method === 'sendMessage') && waited < 5000; waited += 50) {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
+    assert.equal((await (await webhook(telegramSecret, helpUpdate)).json()).duplicate, true);
     const help = telegramCalls.find(call => call.method === 'sendMessage');
-    assert.ok(help, 'the bot replies from waitUntil after acknowledging the webhook');
+    assert.ok(help, 'the durable alarm sends the accepted update');
     assert.match(help.body.text, /iPlay 追剧助手/);
     assert.equal(help.body.chat_id, 42);
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 1, 'persisted update ID is deduplicated');
+    const snapshots = await runtime.getDurableObjectNamespace('AGGREGATE_SNAPSHOT');
+    const snap = snapshots.get(snapshots.idFromName('runtime-snapshot-cas'));
+    const snapshotUrl = 'https://aggregate-snapshot.internal/snapshot';
+    const issue = async () => (await snap.fetch('https://aggregate-snapshot.internal/begin', { method: 'POST' })).json();
+    const [earlier, later] = [await issue(), await issue()];
+    const publish = (generation, unchecked, expectedRevision = null) => snap.fetch(snapshotUrl, { method: 'PUT',
+        body: JSON.stringify({ generation, expectedRevision, expiresAt: Date.now() + 60_000, snapshot: { unchecked } }) });
+    assert.equal(await (await publish(later, 0)).json(), true);
+    assert.equal(await (await publish(earlier, 4)).json(), false);
+    assert.equal(await (await publish(await issue(), 3, earlier)).json(), false, 'a later worker may not use a stale base');
+    assert.deepEqual(await (await snap.fetch(snapshotUrl)).json(), { revision: later, snapshot: { unchecked: 0 } });
+    checks.push('native-aggregate-generation-fences-stale-writes');
     checks.push('telegram-webhook-secret-and-reply');
 
     const redirect = await request('/api/tmdb/detail?id=606&type=movie', 'runtime-tmdb-redirect');

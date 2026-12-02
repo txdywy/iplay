@@ -520,7 +520,8 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 aggregateCalls.push(url.search);
                 const mode = window.__smoke.aggregateMode;
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
-                if (mode === 'error-then-ok' && aggregateCalls.length === 1) return json({ error: 'Aggregate search unavailable' }, 502);
+                if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
+                    || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
                 if (mode === 'thin') return json({ enabled: true, results: [], meta: { provider: 'pansou', found: 1, matched: 0, verified: 0, unknown: 0, unchecked: 0, hidden: {}, hiddenCount: 0 } });
                 if (mode === 'verified-duplicate') return json({
                     enabled: true,
@@ -543,25 +544,28 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                     ],
                     meta: {
                         provider: 'pansou', found: 40, matched: 9, verified: 4, unknown: 0,
-                        unchecked: mode === 'unchecked' && aggregateCalls.length === 1 ? 5 : 0,
+                        unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length === 1 ? 5 : 0,
                         hidden: { invalid: 3, cancelled: 1, restricted: 1 }, hiddenCount: 5
                     }
                 });
             }
-            if (url.pathname === '/api/resource/quark-status' && window.__smoke.resourceMode === 'sources') {
-                (window.__smoke.quarkStatusCalls = window.__smoke.quarkStatusCalls || []).push(url.search);
-                const ids = url.searchParams.getAll('id');
-                const content = { forum1: { items: 2, names: ['Forum folder', 'readme.txt'] }, zdy1: { items: 1, names: ['ZDY folder'] }, tg1: { items: 3, names: ['TG folder'] }, tgempty: { items: 0, names: [] } };
-                return json({
-                    unavailable: {}, unknown: [], available: ids, passcodeRequired: [],
-                    passcodeVerified: url.searchParams.getAll('pwd').map(entry => entry.split(':')[0]).filter(id => ids.includes(id)),
-                    passcodeMismatch: [],
-                    content: Object.fromEntries(ids.filter(id => content[id]).map(id => [id, content[id]]))
-                });
-            }
             if (url.pathname === '/api/resource/quark-status') {
+                const posted = options.method === 'POST' ? JSON.parse(options.body) : null;
+                const ids = posted?.ids || url.searchParams.getAll('id');
+                const passcodes = posted?.passcodes || [];
+                if (window.__smoke.resourceMode === 'sources') {
+                    (window.__smoke.quarkStatusCalls ||= []).push({ search: url.search, passcodes, method: options.method || 'GET',
+                        content: posted?.content ?? url.searchParams.get('content') === '1' });
+                    const content = { forum1: { items: 2, names: ['Forum folder', 'readme.txt'] }, zdy1: { items: 1, names: ['ZDY folder'] }, tg1: { items: 3, names: ['TG folder'] }, tgempty: { items: 0, names: [] } };
+                    return json({
+                        unavailable: {}, unknown: [], available: ids, passcodeRequired: [],
+                        passcodeVerified: passcodes.map(entry => entry.split(':')[0]).filter(id => ids.includes(id)),
+                        passcodeMismatch: [],
+                        content: Object.fromEntries(ids.filter(id => content[id]).map(id => [id, content[id]]))
+                    });
+                }
                 if (window.__smoke.resourceMode !== 'cached-refresh') return json({
-                    unavailable: {}, unknown: [], available: url.searchParams.getAll('id'), passcodeRequired: []
+                    unavailable: {}, unknown: [], available: ids, passcodeRequired: []
                 });
                 const firstProbe = !window.__smoke.releaseQuarkChecks;
                 if (firstProbe) {
@@ -569,8 +573,8 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 }
                 const reasons = { 'prior-gone': 'deleted', 'new-cancelled': 'cancelled' };
                 if (!firstProbe) reasons['still-present'] = 'expired';
-                const ids = url.searchParams.getAll('id');
-                const protectedVerified = url.searchParams.getAll('pwd').includes('protected:fresh1');
+                (window.__smoke.quarkCheckedIds ||= []).push(...ids);
+                const protectedVerified = passcodes.includes('protected:fresh1');
                 return json({
                     unavailable: Object.fromEntries(ids.filter(id => reasons[id]).map(id => [id, reasons[id]])),
                     unknown: firstProbe && ids.includes('still-present') ? ['still-present'] : [],
@@ -1572,6 +1576,14 @@ async function runAggregateModuleFlow() {
     assert.equal(await evaluate("document.getElementById('aggregateSummary').textContent.includes('待核验')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
 
+    await open('stale-error', 'Test Movie');
+    await waitFor("document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");
+    await evaluate("document.querySelector('#aggregateActions button').click()");
+    await waitFor("document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败，显示上次结果')");
+    assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
+    await evaluate("document.querySelector('#aggregateActions button').click()");
+    await waitFor("window.__smoke.aggregateCalls.length === 3 && !document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败')");
+
     await open('error-then-ok', 'Fresh Movie');
     await waitFor("document.querySelector('#aggregateList')?.textContent.includes('聚合搜索暂时不可用')");
     assert.equal(await evaluate("document.querySelector('#aggregateList button').textContent"), '重试聚合搜索');
@@ -1620,8 +1632,9 @@ async function runSourceColumnsFlow() {
     assert.ok((await evaluate("document.querySelector('#quarkChannelResourceList .link-item').textContent")).includes('频道 @yunpanx'));
     assert.ok((await evaluate("document.querySelector('#zuidouyinResourceList [data-link-url=\"https://zuidouyin.com/?p=10\"]').textContent")).includes('原帖 · zuidouyin.com'));
     const calls = await evaluate('window.__smoke.quarkStatusCalls');
-    assert.ok(calls.every(call => call.includes('content=1')), 'every check also reads the share contents');
-    assert.ok(calls.some(call => decodeURIComponent(call).includes('pwd=zdy1:Ab12')), 'a listed passcode is sent for checking');
+    assert.ok(calls.every(call => call.content), 'every check also reads the share contents');
+    assert.ok(calls.some(call => call.method === 'POST' && call.passcodes.includes('zdy1:Ab12')), 'a listed passcode is posted as JSON');
+    assert.ok(calls.every(call => !call.search.includes('pwd=')), 'no passcodes are in request URLs');
     // Desktop: the second row of sources lines up with the first.
     const aligned = await evaluate(`(() => {
         if (window.innerWidth < 1024) return true;
@@ -1872,7 +1885,7 @@ async function runResourceCacheAndQuarkStatusFlow() {
     await waitFor("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/still-present\"] .link-tag-unavailable')?.textContent === '分享已过期'");
     assert.equal(await evaluate("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/protected\"] .link-tag-unavailable')"), null);
     await waitFor("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/protected\"] .link-tag-status')?.textContent === '提取码可用'");
-    assert.equal(await evaluate("window.__smoke.calls.filter(call => call.startsWith('/api/resource/quark-status?') && call.includes('id=prior-gone')).length"), 1);
+    assert.equal(await evaluate("window.__smoke.quarkCheckedIds.filter(id => id === 'prior-gone').length"), 1);
 
     const queries = await evaluate("window.__smoke.requestOptions.filter(call => ['/api/resource/cache', '/api/resource'].includes(call.path))");
     assert.deepEqual(queries, [
