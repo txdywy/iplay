@@ -113,7 +113,7 @@ test('the detail page offers favorites, one synopsis and a way back to search', 
         assert.match(html, new RegExp(`id="${id}"`));
     }
     assert.match(html, /<details id="tmdbOverviewPanel"/);
-    assert.match(main, /RESOURCE_AUTO_START_MS = 1500/);
+    assert.match(main, /RESOURCE_AUTO_START_MS = 800/);
     assert.doesNotMatch(main, /createInfoCard\('(?:Runtime|Cast|Director|Genres)'/);
 });
 

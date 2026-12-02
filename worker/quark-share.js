@@ -172,8 +172,11 @@ async function probeQuarkShareOnce(id, ctx, { passcode = '', listing = false, bu
             const reserveTimeout = stepTimeout();
             if (reserveTimeout === null) return { status: undefined, failure: 'deadline' };
             if (budget?.remaining === 0) return { status: undefined, failure: 'budget' };
-            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout);
-            if (!reservation) {
+            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout, await passcodeKey(passcode));
+            if (reservation?.known === 'refused') {
+                // Quark refused this very passcode within the hour.
+                status = 'passcode_mismatch';
+            } else if (!reservation) {
                 // Not tried: report what Quark said, and do not remember it.
                 complete = false;
             } else {
@@ -182,12 +185,14 @@ async function probeQuarkShareOnce(id, ctx, { passcode = '', listing = false, bu
                     ? undefined
                     : await requestShareToken(id, passcode, budget, secondTimeout).catch(error => ({ failure: describeCheckFailure(error) }));
                 const retried = classifyToken(second);
-                // A refusal keeps its slot for the hour; an attempt that never
-                // went out, or settled the share otherwise, gives it back; one
-                // without an answer keeps it for the shorter window.
+                // A refusal keeps its slot for the hour and is remembered; an
+                // accepted passcode is remembered and gives its slot back, as
+                // does an attempt that never went out or settled the share
+                // otherwise; one without an answer keeps it for ten minutes.
                 const refused = retried === 'passcode_required' || second?.data?.code === 41007;
-                const settle = secondTimeout === null || (retried && !refused) ? reservation.release
-                    : refused ? null : reservation.unanswered;
+                const settle = retried === 'available' ? reservation.verified
+                    : refused ? reservation.refused
+                        : secondTimeout === null || retried ? reservation.release : reservation.unanswered;
                 if (settle) {
                     const settled = settle().catch(() => {});
                     if (ctx?.waitUntil) ctx.waitUntil(settled);

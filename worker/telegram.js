@@ -43,6 +43,7 @@ const CANDIDATE_BUTTONS = 8;
 const QUARK_PAGE_SIZE = 6;
 const AGGREGATE_PAGE_SIZE = 5;
 // A webhook's work may run about thirty seconds after Telegram is answered.
+const AGGREGATE_BOT_QUARK_BUDGET = 22;
 const AGGREGATE_BOT_TIMEOUT_MS = 20000;
 const POST_PAGE_SIZE = 8;
 const ACTOR_PAGE_SIZE = 8;
@@ -1070,6 +1071,9 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
         if (remaining <= 0 && !cacheOnly) return show(`${header}\n\n搜索等待过久，请重试。`, retryMarkup);
         const response = await handleAggregateSearch(detailTitle(detail), env, ctx, {
             refresh, resume, cacheOnly, timeoutMs: Math.max(1, Math.min(AGGREGATE_BOT_TIMEOUT_MS, remaining)),
+            // The webhook's own Telegram calls and the work lookup share the
+            // invocation's request allowance with the checks.
+            quarkBudget: AGGREGATE_BOT_QUARK_BUDGET,
             id: String(detail.id), mediaType: detail.mediaType, year: detail.year ? String(detail.year) : null
         });
         if (response.status === 410) {

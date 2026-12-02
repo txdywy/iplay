@@ -17,7 +17,7 @@ import { WPZY_EMPTY_SEARCH_HTML } from './fixtures/wpzy-search.js';
 
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ';
 const testAttempts = { getByName: () => ({
-    fetch: async (_url, { method }) => method === 'POST' ? Response.json('test-reservation') : new Response(null, { status: 204 })
+    fetch: async url => new URL(url).pathname === '/reserve' ? Response.json({ reservation: 'test-reservation' }) : new Response(null, { status: 204 })
 }) };
 const ENV = { QUARK_PASSCODE_ATTEMPTS: testAttempts, TMDB_API_KEY: 'test', TELEGRAM_BOT_TOKEN: TOKEN };
 

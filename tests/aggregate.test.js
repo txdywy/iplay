@@ -681,3 +681,45 @@ test('a temporarily unconfirmed alternate stays retryable after the primary code
     assert.equal(resumed.results[0].status, 'available');
     assert.deepEqual(world.calls.token.map(call => call.passcode), ['', 'good']);
 });
+
+test('a resume with nothing left to check answers from the snapshot', async t => {
+    const world = mockWorld(t, { pansou: [post('done1', '测试剧 (2023) 4K')], shares: { done1: { title: '测试剧', entries: ['测试剧'] } } });
+    await (await aggregate(world)).json();
+    await world.flush();
+    world.calls.token.length = 0;
+    const pansouCalls = world.calls.pansou.length;
+    const resumed = await (await aggregate(world, '测试剧', { extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.equal(resumed.results[0].status, 'available');
+    assert.equal(world.calls.token.length, 0);
+    assert.equal(world.calls.pansou.length, pansouCalls);
+});
+
+test('a resume asks again an index that failed the first time', async t => {
+    let pansousuoUp = false;
+    const world = mockWorld(t, {
+        pansou: [post('one1', '测试剧 (2023) 4K')],
+        pansousuo: () => (pansousuoUp ? Response.json({ items: [indexed('two2', '测试剧 (2023) HDR')] }) : new Response('down', { status: 500 })),
+        shares: { one1: { title: '测试剧', entries: ['测试剧'] }, two2: { title: '测试剧', entries: ['测试剧'] } }
+    });
+    t.mock.method(console, 'warn', () => {});
+    const options = { env: { PANSOUSUO_SEARCH: '1' } };
+    const first = await (await aggregate(world, '测试剧', options)).json();
+    await world.flush();
+    assert.equal(first.meta.providers.pansousuo.status, 'failed');
+    pansousuoUp = true;
+    const resumed = await (await aggregate(world, '测试剧', { ...options, extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.equal(resumed.meta.providers.pansousuo.status, 'ok');
+    assert.ok(resumed.results.some(item => item.url.endsWith('/two2')));
+});
+
+test('a resume never keeps verdicts longer than a fresh search would', async t => {
+    const items = Array.from({ length: 22 }, (_, i) => post(`age-${i}`, '测试剧 (2023)'));
+    const world = mockWorld(t, { pansou: items, shares: Object.fromEntries(items.map((_, i) => [`age-${i}`, { entries: ['测试剧.mkv'] }])) });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await (await aggregate(world)).json();
+    await world.flush();
+    now += 540_000;
+    const resumed = await (await aggregate(world, '测试剧', { extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.ok(resumed.meta.cacheExpiresAt - now <= 60_000, 'ten minutes after the first search at most');
+});

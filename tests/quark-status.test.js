@@ -207,7 +207,7 @@ test('a passcode Quark never answered for is not remembered as needing one', asy
 test('the share coordinator atomically reserves slots and releases a completed one', async t => {
     const binding = testQuarkAttempts(t);
     const share = binding.getByName('local-share');
-    const reserve = async () => (await share.fetch('https://local.test/', { method: 'POST' })).json();
+    const reserve = async () => (await (await share.fetch('https://local.test/', { method: 'POST' })).json()).reservation;
     const reservations = await Promise.all([reserve(), reserve(), reserve()]);
     assert.equal(reservations.filter(Boolean).length, 2);
     assert.equal(await reserve(), null);
@@ -219,7 +219,7 @@ test('an attempt Quark never answered holds its slot for ten minutes, not the ho
     const binding = testQuarkAttempts(t);
     const share = binding.getByName('slow-share');
     const endpoint = 'https://local.test/';
-    const reserve = async () => (await share.fetch(endpoint, { method: 'POST' })).json();
+    const reserve = async () => (await (await share.fetch(endpoint, { method: 'POST' })).json()).reservation;
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
     const unanswered = await reserve();
@@ -239,7 +239,7 @@ test('a passcode check that times out shortens its reservation instead of keepin
     const methods = [];
     const binding = { getByName(name) {
         const stub = coordinator.getByName(name);
-        return { fetch: (url, options = {}) => { methods.push(options.method); return stub.fetch(url, options); } };
+        return { fetch: (url, options = {}) => { methods.push(`${new URL(url).pathname}:${JSON.parse(options.body || '{}').outcome || ''}`); return stub.fetch(url, options); } };
     } };
     const previous = { fetch: globalThis.fetch, caches: globalThis.caches };
     t.after(() => Object.assign(globalThis, previous));
@@ -255,5 +255,34 @@ test('a passcode check that times out shortens its reservation instead of keepin
     }), { QUARK_PASSCODE_ATTEMPTS: binding }, { waitUntil(promise) { writes.push(promise); } });
     await Promise.all(writes);
     assert.deepEqual((await response.json()).unknown, ['slow1']);
-    assert.deepEqual(methods, ['POST', 'PATCH']);
+    assert.deepEqual(methods, ['/reserve:', '/settle:unanswered']);
+});
+
+test('a passcode Quark refused is not sent again, and the one it accepted is confirmed past the cap', async t => {
+    const coordinator = testQuarkAttempts(t);
+    const previous = { fetch: globalThis.fetch, caches: globalThis.caches };
+    t.after(() => Object.assign(globalThis, previous));
+    globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
+    const sent = [];
+    globalThis.fetch = async (url, options = {}) => {
+        const { passcode } = JSON.parse(options.body);
+        if (!passcode) return Response.json({ code: 41008 }, { status: 400 });
+        sent.push(passcode);
+        return passcode === 'good' ? Response.json({ code: 0, data: { stoken: 'tok' } }) : Response.json({ code: 41008 }, { status: 400 });
+    };
+    const probe = async (code, ip) => {
+        const writes = [];
+        const response = await worker.fetch(new Request(`https://worker.test/api/resource/quark-status?id=twocodes&pwd=twocodes:${code}`, {
+            headers: { 'cf-connecting-ip': ip }
+        }), { QUARK_PASSCODE_ATTEMPTS: coordinator }, { waitUntil(promise) { writes.push(promise); } });
+        await Promise.all(writes);
+        return response.json();
+    };
+    assert.deepEqual((await probe('bad1', '198.51.100.31')).passcodeMismatch, ['twocodes']);
+    assert.deepEqual((await probe('good', '198.51.100.32')).passcodeVerified, ['twocodes']);
+    assert.deepEqual((await probe('bad1', '198.51.100.33')).passcodeMismatch, ['twocodes'], 'a refused code is answered from memory');
+    assert.deepEqual((await probe('bad2', '198.51.100.34')).passcodeMismatch, ['twocodes'], 'the second guess uses the last slot');
+    assert.deepEqual((await probe('good', '198.51.100.35')).passcodeVerified, ['twocodes'], 'the known-good code still verifies');
+    assert.deepEqual((await probe('bad3', '198.51.100.36')).passcodeRequired, ['twocodes'], 'new guesses stay capped');
+    assert.deepEqual(sent, ['bad1', 'good', 'bad2', 'good']);
 });

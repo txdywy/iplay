@@ -241,10 +241,22 @@ function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) 
     return candidates;
 }
 
+// Whether a resume has anything left to do: an index that failed, or a share
+// not checked, inconclusive or with its folder still unread.
+function snapshotNeedsWork(state) {
+    if (!state || !Array.isArray(state.candidates)) return true;
+    if (Object.values(state.providers || {}).some(provider => provider.status !== 'ok')) return true;
+    const checked = new Map(state.checked || []);
+    return state.candidates.some(({ id }) => {
+        const result = checked.get(id);
+        return !result || result.status === undefined || result.contentPending;
+    });
+}
+
 const STATUS_RANK = { available: 0, unknown: 1, passcode_required: 2 };
 
-async function verifyCandidates(candidates, ctx, deadline, attempts, previous) {
-    const budget = { remaining: QUARK_REQUEST_BUDGET };
+async function verifyCandidates(candidates, ctx, deadline, attempts, previous, quarkBudget = QUARK_REQUEST_BUDGET) {
+    const budget = { remaining: quarkBudget };
     const checked = new Map(previous);
     const pending = candidates.filter(({ id }) => !checked.has(id));
     const retries = candidates.filter(({ id }) => checked.has(id)
@@ -263,7 +275,7 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous) {
             ? { failure: 'budget' } : await probe(candidate.alternate.password);
         if (alternate.passcodeVerified) return { ...alternate, credential: candidate.alternate };
         if (alternate.status === undefined || alternate.status === 'passcode_required') {
-            return { failure: alternate.failure, credential: candidate.alternate };
+            return { failure: alternate.failure || 'passcode_limit', credential: candidate.alternate };
         }
         return alternate.status === 'passcode_mismatch' ? result : alternate;
     };
@@ -383,7 +395,7 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
 
 // `cacheOnly` answers 410 instead of searching (paging a result already shown);
 // `timeoutMs` lets a caller with less time, such as the Telegram bot, shorten the deadline.
-export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = false, resume = false, cacheOnly = false, timeoutMs = TOTAL_TIMEOUT_MS, id = null, mediaType = null, year = null } = {}) {
+export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = false, resume = false, cacheOnly = false, timeoutMs = TOTAL_TIMEOUT_MS, quarkBudget = QUARK_REQUEST_BUDGET, id = null, mediaType = null, year = null } = {}) {
     const request = validateResourceRequest(rawQuery, id, mediaType, year);
     if (request.error) return request.error;
     const { query, identity } = request;
@@ -400,13 +412,17 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
     if (cacheOnly && !snapshot) {
         return jsonResponse({ error: '聚合结果已过期，请重新搜索。' }, 410, { 'Cache-Control': 'no-store' });
     }
-    if (snapshot && (cacheOnly || !resume)) {
+    if (snapshot && (cacheOnly || !resume || !snapshotNeedsWork(snapshot.state))) {
         return jsonResponse(snapshot.body, 200, { 'Cache-Control': 'no-store' });
     }
     const response = await withInFlight(ctx, `aggregate:${cacheKey.url}:${refresh ? 'refresh' : resume ? 'resume' : ''}`, async () => {
         try {
             const deadline = createDeadline(Math.min(timeoutMs, TOTAL_TIMEOUT_MS));
             let state = snapshot?.state;
+            // A resume also asks again an index that failed the first time.
+            // The shares already checked are then checked afresh as well, so
+            // no verdict outlives the snapshot it came from.
+            if (state && Object.values(state.providers || {}).some(provider => provider.status !== 'ok')) state = null;
             if (!state) {
                 const indexes = {
                     ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, query, sources, deadline) } } : {}),
@@ -425,8 +441,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                     } catch (error) {
                         const failedAt = Date.now();
                         const canonical = query.normalize('NFKC').trim().toLowerCase();
-                        const recent = await readIndexFailures(downKey);
-                        const failedQueries = recent.filter(item => item.query !== canonical);
+                        const failedQueries = failures.filter(item => item.query !== canonical);
                         failedQueries.push({ query: canonical, at: failedAt });
                         cacheJson(ctx, downKey, { failures: failedQueries.slice(-INDEX_DOWN_QUERIES * 2) }, INDEX_DOWN_SECONDS);
                         logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error) });
@@ -446,18 +461,23 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
                 const candidates = selectCandidates(items, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
                 const found = successful.reduce((sum, index) => sum + index.items.length, 0);
-                state = { candidates, providers, found, aliases };
+                state = { candidates, providers, found, aliases, createdAt: Date.now() };
             }
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked);
+            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, quarkBudget);
             const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
             const partial = body.meta.unknown > 0 || body.meta.contentPending > 0 || body.meta.unchecked > 0 || found < THIN_INDEX_RESPONSE
                 || Object.values(providers).some(provider => provider.status !== 'ok');
             if (body.meta.checkFailures) logEvent('warn', 'aggregate_checks_inconclusive', { reasons: body.meta.checkFailures, candidates: candidates.length });
-            const seconds = partial ? CACHE_SECONDS_PARTIAL : CACHE_SECONDS_VERIFIED;
-            body.meta.cacheExpiresAt = Date.now() + seconds * 1000;
-            cacheJson(ctx, cacheKey, { body, state: { ...state, checked: [...checked] } }, seconds);
+            // Resuming continues a search; it does not extend the life of the
+            // verdicts it carries beyond what a fresh search would give them.
+            const age = Math.max(0, Math.floor((Date.now() - (Number(state.createdAt) || Date.now())) / 1000));
+            const seconds = Math.min(partial ? CACHE_SECONDS_PARTIAL : CACHE_SECONDS_VERIFIED, CACHE_SECONDS_VERIFIED - age);
+            if (seconds > 0) {
+                body.meta.cacheExpiresAt = Date.now() + seconds * 1000;
+                cacheJson(ctx, cacheKey, { body, state: { ...state, checked: [...checked] } }, seconds);
+            }
             return jsonResponse(body);
         } catch (error) {
             logEvent('warn', 'aggregate_search_failed', { error: logErrorMessage(error) });

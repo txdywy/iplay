@@ -1273,6 +1273,9 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
                 selectedPages: detailResources.length,
                 attemptedPages: detailResult.attemptedPages,
                 failedPages: detailResult.failedPages,
+                // When this scan ran: a page that reads a recent, complete
+                // snapshot need not scan again.
+                scannedAt: Date.now(),
                 restrictedPages: detailResult.restrictedPages,
                 loginRequiredPages: detailResult.loginRequiredPages,
                 // The client rebuilds the capped list from this evidence.
