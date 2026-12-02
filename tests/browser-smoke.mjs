@@ -1824,9 +1824,11 @@ async function runFreshResourceCacheFlow() {
     await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
     await evaluate(`(() => {
         window.__smoke.resourceMode = 'cached-refresh';
-        const fresh = { resources: [], wpzysResources: [], partial: false,
+        // Incomplete only because a forum post is restricted to replies.
+        const fresh = { resources: [], wpzysResources: [], partial: true,
             quarkUrls: [{ title: 'Fresh share', url: 'https://pan.quark.cn/s/fresh-one' }],
-            resourceMeta: { partial: false, providers: { by669: 'ok' }, scannedAt: Date.now() - 60000 } };
+            resourceMeta: { partial: true, providers: { by669: 'ok', wpzys: 'ok' }, providerIssues: {}, scannedAt: Date.now() - 60000,
+                selectedPages: 2, attemptedPages: 2, failedPages: 1, restrictedPages: 1, loginRequiredPages: 0 } };
         window.__smoke.cachedResources = fresh;
     })()`);
     await search('Test Movie');
