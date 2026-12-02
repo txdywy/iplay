@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.87';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.88';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.87';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.87';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.87';
-import { RELEASE_VERSION } from './release.js?v=1.0.87';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.87';
+} from './scorer.js?v=1.0.88';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.88';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.88';
+import { RELEASE_VERSION } from './release.js?v=1.0.88';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.88';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.87';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.87';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.87';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.87';
+} from './match.js?v=1.0.88';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.88';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.88';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.88';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -1447,7 +1447,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.87 named the listing post as well.
+    // Marks saved before 1.0.88 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -3293,12 +3293,20 @@ function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
 
 const RESOURCE_FRESH_SCAN_MS = 10 * 60 * 1000;
 
+// Complete, or incomplete only because some forum posts are restricted to
+// replies or VIP members: a rescan cannot read those either.
 function isFreshCompleteScan(snapshot) {
     const meta = snapshot?.resourceMeta;
     const scannedAt = Number(meta?.scannedAt);
     const age = Date.now() - scannedAt;
-    return Boolean(meta) && snapshot.partial === false && meta.partial === false && !meta.stale
-        && Number.isFinite(scannedAt) && age >= -60_000 && age < RESOURCE_FRESH_SCAN_MS;
+    if (!meta || meta.stale || !Number.isFinite(scannedAt) || age < -60_000 || age >= RESOURCE_FRESH_SCAN_MS) return false;
+    if (snapshot.partial === false && meta.partial === false) return true;
+    const count = value => Number(value) || 0;
+    return Object.values(meta.providers || {}).every(status => status === 'ok')
+        && !(meta.failedChannels?.length) && Object.keys(meta.providerIssues || {}).length === 0
+        && count(meta.loginRequiredPages) === 0
+        && count(meta.failedPages) === count(meta.restrictedPages)
+        && count(meta.attemptedPages) >= count(meta.selectedPages);
 }
 
 async function loadResources(candidate, searchId, searchOptions, loadId, useCache) {
