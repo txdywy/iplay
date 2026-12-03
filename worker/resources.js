@@ -3,6 +3,7 @@
  */
 
 import { isQuarkShareId } from '../js/quark.js';
+import { createNonVideoCheck } from '../js/non-video.js';
 import { getWpzyCacheSession } from './wpzy-cache.js';
 import { mergeResourceSnapshot, mergeResourceState } from '../js/resources.js';
 import {
@@ -477,6 +478,14 @@ export function createResourceTitleMatcher(names, mediaType = null) {
     };
 }
 
+// A resource post must name the work and be the work: "【有声书】庆余年" and
+// "【游戏资源】庆余年" name it but hold something else.
+export function createResourceWorkMatcher(names, mediaType = null) {
+    const matchesTitle = createResourceTitleMatcher(names, mediaType);
+    const isNonVideo = createNonVideoCheck(names);
+    return title => matchesTitle(title) && !isNonVideo(title);
+}
+
 // Movies need the release year, an adjacent year (posts often state the
 // local release, e.g. a December premiere shown the next year) or a covered
 // range such as "（2019-2023年）". Series threads usually state the latest
@@ -572,7 +581,7 @@ async function fetchBy669Resources(query, deadline = null, releaseYear = "", med
     if (!data || typeof data !== "object" || !Array.isArray(data.data)) {
         throw createHttpError("By669 returned an invalid response", 502);
     }
-    const matchesTitle = await (titleMatcher || createResourceTitleMatcher(query, mediaType));
+    const matchesTitle = await (titleMatcher || createResourceWorkMatcher(query, mediaType));
     const resources = [];
 
     for (const item of data.data.slice(0, RESOURCE_MAX_PROVIDER_RESULTS)) {
@@ -602,7 +611,7 @@ function collapseHanSpaces(text) {
     return text.replace(/(\p{Script=Han})\s+(?=\p{Script=Han})/gu, "$1");
 }
 
-function parseWpzysResources(html, query, releaseYear = "", mediaType = null, matchesTitle = createResourceTitleMatcher(query, mediaType)) {
+function parseWpzysResources(html, query, releaseYear = "", mediaType = null, matchesTitle = createResourceWorkMatcher(query, mediaType)) {
     const resources = [];
     let hasResultItems = false;
     const seenUrls = new Set();
@@ -704,7 +713,7 @@ async function fetchWpzysResources(query, deadline = null, wpzySession = null, r
     }
     if (isWpzyLoginPage(html)) throw createResourceAccessError("login_required");
     const parsed = parseWpzysResources(html, query, releaseYear, mediaType,
-        await (titleMatcher || createResourceTitleMatcher(query, mediaType)));
+        await (titleMatcher || createResourceWorkMatcher(query, mediaType)));
     if (!parsed.hasResultItems && !isWpzyEmptySearchPage(html)) {
         throw createHttpError("WPZY returned an unrecognized search page", 502);
     }
@@ -765,7 +774,7 @@ async function fetchZuidouyinPosts(query, deadline, releaseYear, mediaType = nul
     }
     const posts = JSON.parse(await readTextWithLimit(response));
     if (!Array.isArray(posts)) throw createHttpError("Zuidouyin returned an invalid response", 502);
-    const namesWork = await (titleMatcher || createResourceTitleMatcher(query, mediaType));
+    const namesWork = await (titleMatcher || createResourceWorkMatcher(query, mediaType));
 
     const matches = new Map();
     for (const post of posts.slice(0, ZUIDOUYIN_SEARCH_PAGE_SIZE)) {
@@ -1192,7 +1201,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         // and accepts the work's aliases once it has its own response.
         const titleMatcher = getResourceTitleAliases(query, identity, env, ctx)
             .catch(() => [])
-            .then(aliases => createResourceTitleMatcher([query, ...aliases], identity.mediaType));
+            .then(aliases => createResourceWorkMatcher([query, ...aliases], identity.mediaType));
         const [by669Result, wpzysResult, zuidouyinResult, channelResult] = await Promise.allSettled([
             fetchBy669Resources(query, deadline, identity.year, identity.mediaType, titleMatcher),
             fetchWpzysResources(query, deadline, wpzySession, identity.year, identity.mediaType, titleMatcher),

@@ -1439,7 +1439,10 @@ async function runSameUrlHistoryFlow() {
     await waitFor("document.querySelector('#searchStatus').textContent.includes('详情已加载')");
     assert.equal(await evaluate('location.href'), firstUrl);
     await evaluate("document.querySelector('#searchInput').value = ''; document.querySelector('#searchInput').form.requestSubmit()");
-    await waitFor("!document.querySelector('#errorState').classList.contains('hidden')");
+    // An empty search keeps the page it was typed on.
+    await waitFor("document.querySelector('#searchStatus').textContent.includes('当前页面已保留')");
+    assert.equal(await evaluate("document.querySelector('#errorState').classList.contains('hidden') && !document.querySelector('#resultsArea').classList.contains('hidden')"), true,
+        'an empty search must not replace a result page with an error');
     await evaluate('history.back()');
     await waitFor("!document.querySelector('#resultsArea').classList.contains('hidden') && document.querySelector('#errorState').classList.contains('hidden')");
     assert.equal(await evaluate('history.state.entryId'), firstEntry);
@@ -1555,12 +1558,12 @@ async function runAggregateModuleFlow() {
     const rows = await evaluate("[...document.querySelectorAll('#aggregateList .link-item')].map(row => row.textContent)");
     // The same wording as every other Quark link: reachable, and how much the share holds.
     assert.ok(rows[0].includes('Agg Verified Folder') && rows[0].includes('分享可访问 · 3 项内容') && rows[0].includes('内容匹配'));
-    assert.ok(rows[0].includes('内容：Agg Verified Folder/') && rows[0].includes('Telegram chan') && rows[0].includes('2025-06-01'));
+    assert.ok(rows[0].includes('内容：Agg Verified Folder') && !rows[0].includes('Agg Verified Folder/') && rows[0].includes('频道 @chan') && rows[0].includes('2025-06-01'));
     assert.ok(rows[1].includes('提取码可用') && rows[1].includes('提取码：Qx9z') && rows[1].includes('盘搜索'));
     assert.ok(rows[2].includes('需要提取码'));
     assert.ok(!rows.some(text => text.includes('Agg Duplicate')), 'a share already listed as a direct link is not repeated');
     const summary = await evaluate("document.getElementById('aggregateSummary').textContent");
-    assert.ok(summary.includes('聚合源返回 40 条') && summary.includes('标题匹配 9 条') && summary.includes('1 条已在上方其他来源中'));
+    assert.ok(summary.includes('聚合源返回 40 条') && summary.includes('标题匹配 9 条') && summary.includes('核验可用') && summary.includes('1 条已在上方其他来源中'));
     assert.ok(summary.includes('失效或已取消 4') && summary.includes('分享者受限 1') && summary.includes('5 条待核验'));
     assert.equal(await evaluate("document.getElementById('aggregateList').closest('#resourcesSection') !== null"), true);
     await evaluate("document.querySelector('#aggregateList .link-item:nth-child(2) .link-copy').click()");
@@ -1569,7 +1572,7 @@ async function runAggregateModuleFlow() {
     // Opening a result counts in the shared filter bar.
     assert.match(await evaluate("document.getElementById('resourceOpenedSummary').textContent"), /^已打开 0 \/ \d+$/u);
 
-    assert.equal(await evaluate("document.querySelector('#aggregateActions button').textContent"), '继续核验剩余 5 条');
+    assert.equal(await evaluate("document.querySelector('#aggregateActions button').textContent"), '继续核验（5 条）');
     await evaluate("document.querySelector('#aggregateActions button').click()");
     await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button') === null");
     assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('resume=1'));
@@ -1795,7 +1798,10 @@ async function runActorFilterRaceFlow() {
     assert.equal(await evaluate("document.querySelector('#actorFilterMovie').getAttribute('aria-pressed')"), 'true');
     assert.equal(await evaluate("document.querySelector('#actorCreditList').getAttribute('aria-busy')"), 'true',
         'the cancelled TV response must not finish the newer movie load');
-    await waitFor("document.querySelector('#actorCreditList button[data-media-id=\"317\"]')");
+    // The previous filter's cards stay, dimmed, until the new list arrives.
+    assert.equal(await evaluate("document.querySelector('#actorCreditList').classList.contains('is-refreshing')"), true);
+    await waitFor("document.querySelector('#actorCreditList').getAttribute('aria-busy') === 'false' && document.querySelector('#actorCreditList button[data-media-id=\"317\"]')");
+    assert.equal(await evaluate("document.querySelector('#actorCreditList').classList.contains('is-refreshing')"), false);
     assert.equal(await evaluate("document.querySelector('#actorCreditList button[data-media-id=\"316\"]') === null"), true);
     assert.equal(await evaluate("document.querySelector('#actorCreditList').getAttribute('aria-busy')"), 'false');
 }
@@ -1868,7 +1874,7 @@ async function runResourceCacheAndQuarkStatusFlow() {
 
     await evaluate("window.__smoke.releaseQuarkChecks()");
     await waitFor("document.querySelector('#quarkUrlList .link-tag-unavailable:not([hidden])')?.textContent === '分享已删除'");
-    await waitFor("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/still-present\"] .link-tag-status')?.textContent === '暂未确认'");
+    await waitFor("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/still-present\"] .link-tag-status')?.textContent === '未能确认'");
     assert.match(await evaluate("document.querySelector('[data-link-url=\"https://pan.quark.cn/s/protected\"]').textContent"), /需要提取码.*频道 @Quark_Movies/s);
     const copy = "document.querySelector('#quarkUrlList [data-link-url=\"https://pan.quark.cn/s/still-present\"] .link-copy')";
     await evaluate(copy + '.focus(); window.__smoke.releaseResourceRefresh()');
@@ -2297,7 +2303,8 @@ async function runResourceKeyboardAndLongTitleFlow() {
     await waitFor("document.querySelectorAll('#quarkUrlList a').length === 8");
     assert.equal(await evaluate("document.activeElement === document.querySelectorAll('#quarkUrlList a')[6]"), true,
         'keyboard expansion must focus the first newly revealed share');
-    assert.ok(Math.abs(await evaluate('scrollY') - beforeExpand) <= 1, 'expansion must preserve the current scroll position');
+    const afterExpand = await evaluate('scrollY');
+    assert.ok(Math.abs(afterExpand - beforeExpand) <= 1, 'expansion must preserve the current scroll position');
     await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     assert.equal(await evaluate("document.activeElement === document.querySelectorAll('#quarkUrlList a')[6].closest('li').querySelector('.link-copy')"), true,

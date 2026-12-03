@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.89';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.90';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.89';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.89';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.89';
-import { RELEASE_VERSION } from './release.js?v=1.0.89';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.89';
+} from './scorer.js?v=1.0.90';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.90';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.90';
+import { RELEASE_VERSION } from './release.js?v=1.0.90';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.90';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.89';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.89';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.89';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.89';
+} from './match.js?v=1.0.90';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.90';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.90';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.90';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -152,7 +152,7 @@ function showDataNotice({ title, detail, actionLabel = '', onAction = null, tone
     const copy = document.createElement('div');
     copy.className = 'min-w-0';
     const heading = document.createElement('p');
-    heading.className = `font-mono text-xs uppercase tracking-[0.2em] ${tone === 'error' ? 'text-accent-red' : 'text-accent-gold'}`;
+    heading.className = `text-xs font-semibold ${tone === 'error' ? 'text-accent-red' : 'text-accent-gold'}`;
     heading.textContent = title;
     const description = document.createElement('p');
     description.className = 'mt-1 text-cinema-100/80';
@@ -287,7 +287,7 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     }
 
     const meta = document.createElement('span');
-    meta.className = 'mt-auto pt-3 text-xs font-mono uppercase tracking-[0.12em] text-cinema-400';
+    meta.className = 'mt-auto pt-3 text-xs font-mono text-cinema-400';
     const rating = toFiniteNumber(credit.tmdbRating);
     const ratingText = rating !== null && rating > 0 ? `TMDB ${formatRating(rating)}` : '暂无评分';
     meta.textContent = [credit.year || '年份未知', ratingText].join(' · ');
@@ -315,8 +315,9 @@ function updateActorFilterControls() {
     if (!state) return;
     if (els.actorSortToggle) {
         const byRating = state.sort === 'rating';
-        els.actorSortToggle.textContent = byRating ? '按评分排序 ✓' : '按评分排序';
-        els.actorSortToggle.setAttribute('aria-pressed', String(byRating));
+        // Name the current order; a lone check mark left the default unnamed.
+        els.actorSortToggle.textContent = `排序：${byRating ? '按评分' : '按年份'}`;
+        els.actorSortToggle.setAttribute('aria-label', `排序：${byRating ? '按评分' : '按年份'}，点击改为${byRating ? '按年份' : '按评分'}`);
     }
     const counts = state.counts || {};
     const filters = [
@@ -354,6 +355,7 @@ function renderActorCreditList(newCredits = null) {
     const append = Array.isArray(newCredits) && Boolean(state.renderedGroups);
     if (!append) {
         clearNode(els.actorCreditList);
+        els.actorCreditList.classList.remove('is-refreshing');
         state.renderedGroups = new Map();
     }
     const credits = append ? newCredits : state.loadedCredits;
@@ -418,7 +420,9 @@ async function loadActorPage({ reset = false, mediaType = actorResultState?.medi
         state.loadedCredits = [];
         state.offset = 0;
         state.hasMore = false;
-        renderActorCreditList();
+        // Keep the old cards, dimmed, until the new list arrives: emptying the
+        // grid first collapsed the page and jumped the scroll position.
+        els.actorCreditList?.classList.add('is-refreshing');
         setText(els.actorMeta, `正在加载${mediaType === 'tv' ? '电视剧' : mediaType === 'movie' ? '电影' : '全部作品'}…`);
     }
     hideActorNotice();
@@ -458,10 +462,13 @@ async function loadActorPage({ reset = false, mediaType = actorResultState?.medi
             setText(els.actorMeta, state.loadedCredits.length > 0
                 ? `已显示 ${state.loadedCredits.length} / 共 ${state.totalResults} 部出演作品`
                 : '作品加载失败');
+            // The dimmed cards belong to the previous filter.
+            if (reset) renderActorCreditList();
             showActorNotice(`作品加载失败：${getSearchErrorMessage(error)}。点击下方按钮重试。`, 'error');
         }
     } finally {
         if (currentActorPageController === controller && actorResultState === state) {
+            els.actorCreditList?.classList.remove('is-refreshing');
             currentActorPageController = null;
             state.loading = false;
             updateActorPaginationControls();
@@ -1078,7 +1085,8 @@ function buildTmdbViewModel(candidate, tmdbDetail, wikiResult, posterResult) {
         detail,
         candidate: candidate || {},
         title: source.title || candidate?.title || '—',
-        subtitle: `${source.year || candidate?.year || '????'} · ${(source.mediaType || source.type) === 'movie' ? '电影' : (source.mediaType || source.type) === 'tv' ? '剧集' : 'TMDB'} · TMDB ${source.id || candidate?.id || '—'}`,
+        // The TMDB id reads like a score next to the TMDB rating; keep it out.
+        subtitle: [source.year || candidate?.year || '年份未知', (source.mediaType || source.type) === 'movie' ? '电影' : (source.mediaType || source.type) === 'tv' ? '剧集' : '影视'].join(' · '),
         summary: source.summary || (wikiResult && wikiResult.extract) || candidate?.summary || '',
         genres: normalizeGenres(source.genres),
         rating: source.tmdbRating ?? candidate?.tmdbRating ?? 0,
@@ -1337,7 +1345,7 @@ function renderResourceNotice(resourceResult, totalSources, onRetry, { refreshFa
     if (unavailableProviders.length) notes.push(`${unavailableProviders.join('、')}暂时没有响应，已保留其他可用结果。`);
     if (restrictedPages > 0) notes.push(`有 ${restrictedPages} 个 WPZY 帖子需回复或 VIP 才能查看链接，已保留原帖入口。`);
     if (unavailablePages > 0) notes.push(`有 ${unavailablePages} 个资源页面暂时无法打开。`);
-    if (unattemptedSources > 0) notes.push(`另有 ${unattemptedSources} 个来源未扫描，可直接打开原帖查看。`);
+    if (unattemptedSources > 0) notes.push(`另有 ${unattemptedSources} 个帖子未扫描，可直接打开原帖查看。`);
     const detail = refreshFailed ? '已保留上次找到的资源，可再次扫描。'
         : notes.join(' ') || '部分资源尚未完成提取，已保留当前可用结果。';
     const canRetry = refreshFailed || failedChannels > 0 || failedProviders.length > 0 || unavailablePages > 0 || loginRequiredPages > 0
@@ -1356,7 +1364,7 @@ function renderResourceNotice(resourceResult, totalSources, onRetry, { refreshFa
     const copy = document.createElement('div');
     copy.className = 'min-w-0';
     const heading = document.createElement('p');
-    heading.className = `font-mono text-xs uppercase tracking-[0.2em] ${quiet ? 'text-cinema-400' : 'text-accent-gold'}`;
+    heading.className = `text-xs font-semibold ${quiet ? 'text-cinema-400' : 'text-accent-gold'}`;
     heading.textContent = refreshFailed ? '资源刷新失败' : quiet ? '部分来源未扫描完' : '资源扫描部分完成';
     const description = document.createElement('p');
     description.className = quiet ? 'mt-1 text-xs text-cinema-400' : 'mt-1 text-sm text-cinema-100/80';
@@ -1447,7 +1455,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.89 named the listing post as well.
+    // Marks saved before 1.0.90 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -1522,7 +1530,7 @@ function describeQuarkCheck(result, id) {
     if (Array.isArray(result?.available) && result.available.includes(id)) {
         return describeQuarkContent(Array.isArray(result.passcodeVerified) && result.passcodeVerified.includes(id), result.content?.[id]);
     }
-    return { status: 'unknown', label: '暂未确认', tone: 'status' };
+    return { status: 'unknown', label: '未能确认', tone: 'status' };
 }
 
 function describeQuarkContent(passcodeVerified, content) {
@@ -1539,6 +1547,13 @@ function paintQuarkBadge(badge, outcome) {
     badge.textContent = outcome.label;
     if (outcome.detail) badge.title = `分享内容：${outcome.detail}`;
     else badge.removeAttribute('title');
+    // The folder names say more than the count, and a title is out of reach
+    // on touch screens and for screen readers: show them in the row.
+    const contents = badge.closest('.link-item')?.querySelector('.link-contents');
+    if (contents) {
+        contents.textContent = outcome.detail ? `内容：${outcome.detail}` : '';
+        contents.hidden = !outcome.detail;
+    }
 }
 
 function quarkCheckKey({ id, password }) {
@@ -1550,6 +1565,14 @@ function quarkCheckKey({ id, password }) {
 const pendingQuarkRows = new Map();
 function checkQuarkRows(rows, signal, allowNewChecks = true) {
     if (!rows.length || !signal || signal.aborted) return;
+    // A re-rendered row shows a known outcome at once: its content line sets
+    // the row height, and painting it a microtask later moves the page under
+    // a focus or scroll the render has just made.
+    const known = quarkChecksBySignal.get(signal)?.checks;
+    for (const row of rows) {
+        const outcome = known?.get(quarkCheckKey(row))?.outcome;
+        if (outcome) paintQuarkBadge(row.badge, outcome);
+    }
     const key = signal;
     let pending = pendingQuarkRows.get(key);
     if (!pending) {
@@ -1618,7 +1641,7 @@ function runQuarkChecks(rows, signal, allowNewChecks) {
     for (const row of rows) {
         const check = verification.checks.get(quarkCheckKey(row));
         if (!check) {
-            row.badge.textContent = '暂未检查';
+            row.badge.textContent = '待核验';
             continue;
         }
         void check.result.then(outcome => {
@@ -1848,7 +1871,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
         const key = titleText(item);
         const total = titleCounts.get(key);
         titleSeen.set(key, (titleSeen.get(key) || 0) + 1);
-        item._repostLabel = total > 1 ? `同名帖 ${titleSeen.get(key)}/${total}` : '';
+        item._repostLabel = total > 1 ? `同名 ${titleSeen.get(key)}/${total}` : '';
     });
     // Numbers follow the full list, so "No. 7" names the same link whether
     // the list is filtered or expanded.
@@ -1934,9 +1957,14 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             if (shareId) {
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-status';
-                badge.textContent = '待检查';
+                badge.textContent = '核验中';
                 title.appendChild(badge);
                 quarkRows.push({ id: shareId, badge, password: formatQuarkCopyText(item) });
+            }
+            const contentsNode = shareId ? document.createElement('div') : null;
+            if (contentsNode) {
+                contentsNode.className = 'link-contents mt-2 text-xs text-cinema-300';
+                contentsNode.hidden = true;
             }
 
             const meta = document.createElement('div');
@@ -1945,11 +1973,12 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
 
             content.appendChild(title);
             content.appendChild(meta);
+            if (contentsNode) content.appendChild(contentsNode);
 
             const detail = detailText ? detailText(item) : '';
             if (detail) {
                 const detailNode = document.createElement('div');
-                detailNode.className = 'mt-2 text-xs font-mono font-semibold tracking-wider text-accent-gold';
+                detailNode.className = 'mt-2 text-xs font-mono font-semibold text-accent-gold';
                 detailNode.textContent = detail;
                 content.appendChild(detailNode);
             }
@@ -1996,6 +2025,8 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                 button.type = 'button';
                 button.className = 'link-copy ui-button mt-3 text-xs';
                 button.textContent = resolvedActionLabel;
+                // Every row has the same button; name the share it copies.
+                button.setAttribute('aria-label', `${resolvedActionLabel}：${titleText(item)}`);
                 button.addEventListener('click', async () => {
                     button.disabled = true;
                     try {
@@ -2004,7 +2035,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                         showToast('提取码已复制');
                         setTimeout(() => { button.textContent = resolvedActionLabel; }, 1600);
                     } catch {
-                        showToast('复制失败，请手动复制密码');
+                        showToast('复制失败，请手动复制提取码');
                     } finally {
                         button.disabled = false;
                     }
@@ -2024,6 +2055,8 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                 await syncResourceStars(item.url);
                 const focusedList = document.activeElement?.closest('.link-list');
                 rerenderResourceLists(focusedList, true);
+                // Starring can move the row; say where it went.
+                showToast(starredLinks.has(item.url) ? '已加星标，置顶显示' : '已取消星标');
             });
             const invalid = document.createElement('button');
             invalid.type = 'button';
@@ -2228,6 +2261,7 @@ function renderResourceLoadingStates(title) {
 
 function renderResourceDeferredStates(title, onStart) {
     hideResourceNotice();
+    // One start button is enough; the other columns only say what they will hold.
     setResourceStatus('资源扫描待启动，资源区接近视口或点击按钮后开始');
     renderResourceStatus(els.quarkUrlList, {
         title: '资源扫描待启动',
@@ -2244,8 +2278,6 @@ function renderResourceDeferredStates(title, onStart) {
         iconName: 'link',
         iconClass: 'text-blue-500',
         isLoading: false,
-        actionLabel: '开始扫描资源',
-        onAction: onStart
     });
     renderResourceStatus(els.wpzysResourceList, {
         title: '论坛结果待加载',
@@ -2253,8 +2285,6 @@ function renderResourceDeferredStates(title, onStart) {
         iconName: 'comments',
         iconClass: 'text-accent-gold',
         isLoading: false,
-        actionLabel: '开始扫描资源',
-        onAction: onStart
     });
 }
 
@@ -2356,14 +2386,14 @@ function renderQuarkUrls(quarkUrls, newUrls, probeSignal) {
         // Share tokens are case-sensitive: show the address exactly as it is.
         metaClass: 'mt-2 text-xs font-mono text-cinema-400 break-all',
         metaText: item => item.url.replace(/^https?:\/\//, ''),
-        titleText: item => item.title || 'Quark link',
+        titleText: item => item.title || '夸克分享',
         detailText: item => formatQuarkCopyText(item) ? `提取码：${formatQuarkCopyText(item)}` : '',
         sourceText: item => {
             const channel = channelLabel(item.sourceUrl);
             if (channel) return `来源：${channel}`;
             return item.sourceTitle && item.sourceTitle !== item.title ? `来源：${item.sourceTitle}` : '';
         },
-        actionLabel: item => formatQuarkCopyText(item) ? '复制密码' : '',
+        actionLabel: item => formatQuarkCopyText(item) ? '复制提取码' : '',
         onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
         newUrls,
         probeSignal,
@@ -2390,7 +2420,9 @@ function renderPreferenceFields() {
         input.value = String(score);
         input.placeholder = String(defaultScore);
         input.title = `默认 ${defaultScore}，留空恢复默认`;
-        input.className = 'w-16 rounded bg-cinema-900 border border-cinema-700 px-2 py-1 text-right font-mono text-cinema-100';
+        // 16px text: iOS zooms the page into any smaller field on focus.
+        input.className = 'min-h-11 w-20 rounded bg-cinema-900 border border-cinema-700 px-2 text-right font-mono text-base text-cinema-100 aria-[invalid=true]:border-accent-red';
+        input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
         label.append(name, input);
         els.preferenceFields.append(label);
     }
@@ -2402,6 +2434,14 @@ function rerenderScoreWithPreferences() {
 
 els.preferenceForm?.addEventListener('submit', event => {
     event.preventDefault();
+    // Saying "saved" over a value that was quietly clamped misleads.
+    const invalid = [...els.preferenceForm.querySelectorAll('input[type="number"]')].find(input => !input.validity.valid);
+    if (invalid) {
+        invalid.setAttribute('aria-invalid', 'true');
+        invalid.focus();
+        showToast(`${invalid.name}：请输入 -5 到 5 之间、以 0.5 为单位的分值`);
+        return;
+    }
     const scores = Object.fromEntries(new globalThis.FormData(els.preferenceForm).entries());
     if (!savePreferenceWeights(scores)) {
         showToast('无法保存偏好：浏览器禁止本地存储');
@@ -2775,6 +2815,11 @@ function getSearchErrorHint(error) {
     return '网络或数据源存在波动，请稍后重试。';
 }
 
+function hasVisibleSearchContent() {
+    return [els.results, els.actorResults, els.candidatePicker, els.actorCandidatePicker]
+        .some(node => node && !node.classList.contains('hidden'));
+}
+
 function showEmptySearchError() {
     setAmbient(DEFAULT_AMBIENT);
     setText(els.errorMsg, '请输入电影、剧集或演员名称');
@@ -2819,7 +2864,8 @@ function showSearchError(error, query, searchId, onRetry = null) {
     hideActorCandidatePicker();
     hideActorResults();
     scrollToVisible(els.error);
-    setSearchStatus(`搜索失败：${message}`);
+    // The error panel is an alert; repeating it in the status region reads it twice.
+    setSearchStatus('');
     setSearching(false);
     lastSearchQuery = query;
     searchRetryAction = onRetry;
@@ -2952,18 +2998,19 @@ function resetAggregateModule() {
 }
 
 function aggregateSummaryText(meta, duplicates) {
-    const parts = [`聚合源返回 ${meta.found ?? 0} 条`, `标题匹配 ${meta.matched ?? 0} 条`, `通过核验 ${meta.verified ?? 0} 条`];
+    const parts = [`聚合源返回 ${meta.found ?? 0} 条`, `标题匹配 ${meta.matched ?? 0} 条`, `核验可用 ${meta.verified ?? 0} 条`];
     if (duplicates) parts.push(`${duplicates} 条已在上方其他来源中`);
-    if (meta.contentPending) parts.push(`${meta.contentPending} 条目录待读取`);
+    if (meta.contentPending) parts.push(`${meta.contentPending} 条内容待读取`);
     const failed = Object.entries(meta.providers || {}).filter(([, value]) => value.status !== 'ok');
     if (failed.length) parts.push(`${failed.map(([name]) => name === 'pansousuo' ? '盘搜索' : 'PanSou').join('、')}暂未返回`);
-    if (meta.unknown) parts.push(`${meta.unknown} 条暂未确认`);
     const hidden = AGGREGATE_HIDDEN_LABELS
         .map(([label, reasons]) => [label, reasons.reduce((sum, reason) => sum + (Number(meta.hidden?.[reason]) || 0), 0)])
         .filter(([, count]) => count > 0)
         .map(([label, count]) => `${label} ${count}`);
     if (hidden.length) parts.push(`已隐藏：${hidden.join('、')}`);
-    if (meta.unchecked) parts.push(`${meta.unchecked} 条待核验`);
+    // Not yet checked and checked without an answer both still need a check.
+    const pending = (Number(meta.unchecked) || 0) + (Number(meta.unknown) || 0);
+    if (pending) parts.push(`${pending} 条待核验`);
     return parts.join(' · ');
 }
 
@@ -2971,7 +3018,7 @@ function aggregateSourceLabel(source) {
     if (source === 'index:pansousuo') return '盘搜索';
     const [kind, name] = typeof source === 'string' ? source.split(':') : [];
     if (!name) return '';
-    return kind === 'tg' ? `Telegram ${name}` : `聚合 ${name}`;
+    return kind === 'tg' ? `频道 @${name}` : `聚合 ${name}`;
 }
 
 function aggregateTags(item) {
@@ -2982,14 +3029,14 @@ function aggregateTags(item) {
         const outcome = describeQuarkContent(Boolean(item.passcodeVerified), content);
         tags.push({ text: outcome.label, tone: outcome.tone });
     } else if (item.status === 'passcode_required') tags.push({ text: '需要提取码', tone: 'status' });
-    else tags.push({ text: '暂未确认', tone: 'status' });
+    else tags.push({ text: '未能确认', tone: 'status' });
     if (item.contentMatch) tags.push({ text: '内容匹配', tone: 'match' });
     return tags;
 }
 
 function aggregateContentText(item) {
     const entries = Array.isArray(item.entries) ? item.entries : [];
-    const names = entries.slice(0, 2).map(entry => (entry.dir ? `${entry.name}/` : entry.name));
+    const names = entries.slice(0, 2).map(entry => entry.name).filter(Boolean);
     const extra = Number(item.totalItems) > names.length ? ` 等 ${item.totalItems} 项` : '';
     return [
         names.length ? `内容：${names.join('、')}${extra}` : '',
@@ -3037,11 +3084,11 @@ function renderAggregate(retry) {
         iconClass: 'res-icon h-4 w-4 shrink-0 mt-1',
         metaClass: 'mt-2 text-xs font-mono text-cinema-400 break-all',
         metaText: item => item.url.replace(/^https?:\/\//, ''),
-        titleText: item => item.shareTitle || item.title || 'Quark link',
+        titleText: item => item.shareTitle || item.title || '夸克分享',
         detailText: item => (formatQuarkCopyText(item) ? `提取码：${formatQuarkCopyText(item)}` : ''),
         sourceText: aggregateContentText,
         tags: aggregateTags,
-        actionLabel: item => (formatQuarkCopyText(item) ? '复制密码' : ''),
+        actionLabel: item => (formatQuarkCopyText(item) ? '复制提取码' : ''),
         onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
         initialLimit: 6
     };
@@ -3051,9 +3098,9 @@ function renderAggregate(retry) {
     if (Object.values(meta.providers || {}).some(provider => provider.status !== 'ok') && retry) {
         actions.push({ label: '重试聚合来源', onClick: () => retry({ refresh: true }) });
     } else if ((meta.found ?? 0) < 5 && retry) actions.push({ label: '聚合源返回偏少，重新搜索', onClick: () => retry({ refresh: true }) });
-    if (meta.unchecked > 0 && retry) actions.push({ label: `继续核验剩余 ${meta.unchecked} 条`, onClick: () => retry({ resume: true }) });
-    if (meta.contentPending > 0 && retry) actions.push({ label: '重试读取分享目录', onClick: () => retry({ resume: true }) });
-    if (meta.unknown > 0 && retry) actions.push({ label: `重新核验 ${meta.unknown} 条未确认`, onClick: () => retry({ resume: true }) });
+    // Unchecked, unanswered and unread shares all resume the same way.
+    const resumable = (Number(meta.unchecked) || 0) + (Number(meta.unknown) || 0) + (Number(meta.contentPending) || 0);
+    if (resumable > 0 && retry) actions.push({ label: `继续核验（${resumable} 条）`, onClick: () => retry({ resume: true }) });
     setAggregateActions(...actions);
 }
 
@@ -3170,11 +3217,11 @@ function renderSourceShares(container, shares, posts, newUrls, signal, { emptyLa
         iconClass: 'res-icon h-4 w-4 shrink-0 mt-1',
         metaClass: 'mt-2 text-xs font-mono text-cinema-400 break-all',
         metaText: item => (quarkShareId(item.url) ? item.url.replace(/^https?:\/\//, '') : `原帖 · ${safeHostname(item.url)}`),
-        titleText: item => item.title || 'Quark link',
+        titleText: item => item.title || '夸克分享',
         detailText: item => (formatQuarkCopyText(item) ? `提取码：${formatQuarkCopyText(item)}` : ''),
         sourceText: item => channelLabel(item.sourceUrl || item.url)
             || (item.sourceTitle && item.sourceTitle !== item.title ? `原帖：${item.sourceTitle}` : ''),
-        actionLabel: item => (formatQuarkCopyText(item) ? '复制密码' : ''),
+        actionLabel: item => (formatQuarkCopyText(item) ? '复制提取码' : ''),
         onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
         newUrls,
         probeSignal: signal,
@@ -3675,6 +3722,9 @@ function renderFavoriteToggle() {
     els.favoriteToggle.setAttribute('aria-pressed', String(saved));
     // Only a work TMDB confirmed can be saved: a share link's title is unverified.
     els.favoriteToggle.disabled = !activeDetailState?.detailConfirmed;
+    // Say why the button cannot be used rather than leaving it greyed out.
+    if (els.favoriteToggle.disabled && activeDetailState) els.favoriteToggle.title = '作品详情确认后才能收藏';
+    else els.favoriteToggle.removeAttribute('title');
 }
 
 const nativeFavoritesPopover = typeof els.favoritesPanel.hidePopover === 'function';
@@ -3729,6 +3779,7 @@ function renderFavorites() {
     els.favoritesEmpty.hidden = favorites.length > 0;
     els.favoriteCount.hidden = favorites.length === 0;
     setText(els.favoriteCount, favorites.length);
+    els.favoriteCount.setAttribute('aria-label', `，共 ${favorites.length} 部`);
     favorites.forEach(item => {
         const row = document.createElement('li');
         const chip = document.createElement('button');
@@ -3901,6 +3952,13 @@ async function handleSearch({ historyMode = 'push' } = {}) {
     const query = els.input.value.trim();
     searchInputEditedSinceSubmit = false;
     if (!query) {
+        // Clearing the box on a result page must not throw that page away.
+        if (hasVisibleSearchContent()) {
+            searchRetryAction = null;
+            setSearchStatus('请输入新的片名或演员名后再搜索，当前页面已保留');
+            els.input?.focus();
+            return;
+        }
         activeDetailState = null;
         currentSearchId += 1;
         currentAbortController?.abort();
@@ -4263,6 +4321,11 @@ if (els.backToTop) {
     }, { passive: true });
     els.backToTop.addEventListener('click', () => {
         window.scrollTo({ top: 0, behavior: matchesMedia('(prefers-reduced-motion: reduce)') ? 'auto' : 'smooth' });
+        // Focusing the box on a touch screen pops the keyboard over the page.
+        if (matchesMedia('(pointer: coarse)')) {
+            els.backToTop.blur();
+            return;
+        }
         els.input?.focus({ preventScroll: true });
         els.input?.select();
     });
