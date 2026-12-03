@@ -1,3 +1,4 @@
+import { createNonVideoCheck } from '../js/non-video.js';
 import {
     cacheJson, createDeadline, createHttpError, errorResponse, fetchUpstream, forEachWithConcurrency,
     isDeadlineExpired, isObject, jsonResponse, logErrorMessage, logEvent, readJsonWithLimit,
@@ -81,9 +82,6 @@ function getPansouSources(env) {
     const value = typeof env?.PANSOU_SOURCE === 'string' ? env.PANSOU_SOURCE.trim().toLowerCase() : '';
     return ['all', 'tg', 'plugin'].includes(value) ? [value] : ['all', 'tg'];
 }
-
-// Books, audio dramas, soundtracks and extras are not the work itself.
-const NON_VIDEO_PATTERN = /\.(?:txt|epub|mobi|azw3?|pdf|docx?)\b|有声|听书|小说|全本|原声|\bost\b|\bflac\b|壁纸|解说|混剪|预告|花絮|漫画|图解/i;
 
 function cleanText(value, maxLength) {
     return typeof value === 'string'
@@ -178,12 +176,6 @@ async function fetchPansou(base, query, sources, deadline) {
 
 // Keeps shares whose own title names this work (and year) and removes
 // duplicates; the newest posts come first because they are likelier to live.
-function nonVideoCheck(names) {
-    const normalizedNames = names.map(name => name.normalize('NFKC').toLowerCase());
-    return title => NON_VIDEO_PATTERN.test(normalizedNames.reduce(
-        (text, name) => name ? text.replaceAll(name, '') : text, title.normalize('NFKC').toLowerCase()));
-}
-
 function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) {
     const byId = new Map();
     for (const item of items) {
@@ -464,7 +456,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
                 const aliases = previous?.aliases || await aliasesTask;
                 const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-                const added = selectCandidates(items, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
+                const added = selectCandidates(items, matchesTitle, identity, createNonVideoCheck([query, ...aliases]));
                 const byId = new Map((previous?.candidates || []).map(item => [item.id, item]));
                 const priorChecks = new Map(previous?.checked || []);
                 for (const item of added) {
@@ -487,7 +479,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
             const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, quarkBudget);
-            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, nonVideoCheck([query, ...aliases]));
+            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]));
             const partial = body.meta.unknown > 0 || body.meta.contentPending > 0 || body.meta.unchecked > 0 || found < THIN_INDEX_RESPONSE
                 || Object.values(providers).some(provider => provider.status !== 'ok');
             if (body.meta.checkFailures) logEvent('warn', 'aggregate_checks_inconclusive', { reasons: body.meta.checkFailures, candidates: candidates.length });
