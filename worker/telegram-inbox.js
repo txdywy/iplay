@@ -97,7 +97,7 @@ export class TelegramInbox {
             const key = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
             const previous = effects[index];
             if (previous) {
-                if (previous.key !== key || previous.status === 'sending') {
+                if ((previous.status !== 'retryable' && previous.key !== key) || previous.status === 'sending') {
                     uncertain = true;
                     throw new Error('Telegram reply delivery uncertain; not replaying');
                 }
@@ -141,7 +141,8 @@ export class TelegramInbox {
                 this.finish(row.id);
                 logEvent('error', 'telegram_inbox_processing_stopped', { error: logErrorMessage(error), uncertain });
             } else {
-                this.sql.exec('UPDATE inbox SET due = ? WHERE id = ?', Date.now() + JOB_RETRY_MS * (row.attempts + 1), row.id);
+                const delay = Math.max(JOB_RETRY_MS * (row.attempts + 1), error.telegramRetryAfterMs || 0);
+                this.sql.exec('UPDATE inbox SET due = ? WHERE id = ?', Date.now() + delay, row.id);
                 logEvent('warn', 'telegram_inbox_retry', { error: logErrorMessage(error) });
             }
         }

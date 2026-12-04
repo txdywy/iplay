@@ -271,7 +271,9 @@ test('aggregate search returns only verified shares of this work, with what is i
     assert.equal(body.meta.matched, 11, 'books, audio, other works, other years and non-Quark links are dropped before any check');
     assert.equal(body.meta.unchecked, 0);
     assert.equal(body.meta.unknown, 1);
-    assert.equal(body.meta.verified, body.results.length - 1, 'an unconfirmed share is not counted as verified');
+    assert.equal(body.meta.verified, body.results.length - 1, 'legacy total still excludes unconfirmed shares');
+    assert.equal(body.meta.available, body.results.filter(item => item.status === 'available').length);
+    assert.equal(body.meta.passcodeRequired, 1, 'a share without a usable code is counted separately');
 
     // One passcode attempt per share, and only the passcode the index listed.
     const attempts = world.calls.token.filter(call => call.passcode);
@@ -737,4 +739,22 @@ test('continuing verification progresses while a second provider stays unavailab
     assert.equal(resumed.meta.verified, 25);
     assert.equal(resumed.meta.providers.pansousuo.status, 'failed');
     assert.equal(world.calls.pansou.length, 1);
+});
+
+
+test('retrying the failed source keeps verified shares from the previously successful source', async t => {
+    let recovering = false;
+    const world = mockWorld(t, {
+        pansou: () => recovering ? [] : [post('verifiedA', '测试剧 (2023) 4K')],
+        pansousuo: () => recovering ? Response.json({ items: [indexed('newB', '测试剧 (2023) HDR')] }) : new Response(null, { status: 503 }),
+        shares: { verifiedA: { title: '测试剧', entries: ['测试剧.mp4'] }, newB: { title: '测试剧', entries: ['测试剧.mp4'] } }
+    });
+    const env = { PANSOUSUO_SEARCH: '1' };
+    const first = await (await aggregate(world, '测试剧', { env })).json();
+    assert.deepEqual(first.results.map(item => item.url.split('/').at(-1)), ['verifiedA']);
+    const originalCalls = world.calls.pansou.length;
+    recovering = true;
+    const result = await (await aggregate(world, '测试剧', { env, extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.deepEqual(result.results.map(item => item.url.split('/').at(-1)).sort(), ['newB', 'verifiedA']);
+    assert.equal(world.calls.pansou.length, originalCalls, 'resuming scans only the missing source');
 });

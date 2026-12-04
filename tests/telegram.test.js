@@ -545,7 +545,7 @@ test('the aggregate button lists verified shares with their content, copyable pa
     const page = messages.at(-1);
     assert.equal(page.method, 'editMessageText');
     assert.equal(page.body.message_id, messages[0].result.message_id, 'the result replaces its placeholder');
-    assert.match(page.body.text, /聚合搜索（已核验）/);
+    assert.match(page.body.text, /聚合搜索/);
     assert.match(page.body.text, /标题匹配 8 条，通过核验 7 条/);
     assert.match(page.body.text, /已隐藏 1 条/);
     assert.match(page.body.text, /✅ 分享可访问 · 内容匹配/);
@@ -577,7 +577,7 @@ test('a passcode that Quark accepts is shown as verified and can be copied', () 
         meta: { found: 40, matched: 9, verified: 2, unknown: 1, unchecked: 3, hiddenCount: 6 }
     };
     const { text, markup } = buildAggregatePage(detail, data, 0);
-    assert.match(text, /聚合源返回 40 条，标题匹配 9 条，通过核验 2 条；已隐藏 6 条失效、受限或非影视的分享；1 条暂未确认；3 条待核验/);
+    assert.match(text, /聚合源返回 40 条，标题匹配 9 条，通过核验 1 条；1 条需要提取码；已隐藏 6 条失效、受限或非影视的分享；1 条暂未确认；3 条待核验/);
     assert.match(text, /1\. 繁花 &lt;全集&gt;/);
     assert.match(text, /🔑 提取码：<code>Ab12<\/code>（已核验）/);
     assert.match(text, /🔒 需要提取码/);
@@ -592,7 +592,7 @@ test('a passcode that Quark accepts is shown as verified and can be copied', () 
 
 test('an empty or unavailable aggregate search says so and can be retried', async t => {
     const empty = buildAggregatePage({ id: 1, mediaType: 'movie', title: 'X' }, { enabled: true, results: [], meta: { found: 12, matched: 4, hiddenCount: 4 } }, 0);
-    assert.match(empty.text, /匹配到的分享暂时都无法访问/);
+    assert.match(empty.text, /匹配到的分享不符合展示条件/);
     const none = buildAggregatePage({ id: 1, mediaType: 'movie', title: 'X' }, { enabled: true, results: [], meta: { found: 0, matched: 0 } }, 0);
     assert.match(none.text, /聚合源暂未找到/);
     assert.ok(allCallbackData(none.markup).includes('gf|movie|1'));
@@ -716,4 +716,46 @@ test('production webhook does not acknowledge an unpersisted update', async () =
     assert.equal((await deliver(update, env)).status, 503);
     const failed = { getByName: () => ({ fetch: async () => new Response(null, { status: 503 }) }) };
     assert.equal((await deliver(update, { ...env, TELEGRAM_INBOX: failed })).status, 503);
+});
+
+
+test('durable search waits for Telegram retry_after and sends the original answer once', async t => {
+    let now = Date.now(), attempted = 0;
+    t.mock.method(Date, 'now', () => now);
+    const { sent } = setup(t, { telegramFailures: { sendMessage() {
+        if (++attempted === 1) return Response.json({
+            ok: false, description: 'Too Many Requests', parameters: { retry_after: 20 }
+        }, { status: 429 });
+        return null;
+    } } });
+    const storage = alarmStorage(t);
+    const ctx = { storage, waitUntil() {} };
+    let inbox = new TelegramInbox(ctx, ENV);
+    const binding = { getByName: () => ({ fetch: (url, options) => inbox.fetch(new Request(url, options)) }) };
+    assert.equal((await deliver(textMessage('示例'), { ...ENV, TELEGRAM_INBOX: binding })).status, 200);
+    now = await storage.getAlarm();
+    storage.trigger();
+    await inbox.alarm();
+    assert.equal(sent().length, 1, 'the flood-limited send does not trigger a generic second message');
+    assert.equal(await storage.getAlarm() - now, 20_000);
+    inbox = new TelegramInbox(ctx, ENV);
+    now += 19_999;
+    await inbox.alarm();
+    assert.equal(sent().length, 1, 'a retry cannot run before retry_after');
+    now++;
+    storage.trigger();
+    await inbox.alarm();
+    assert.equal(sent().length, 2);
+    assert.equal(sent()[1].body.text, sent()[0].body.text);
+    assert.doesNotMatch(sent()[1].body.text, /搜索失败/);
+    assert.ok(await storage.getAlarm() - now > 24 * 60 * 60_000, 'only the finished row cleanup remains');
+});
+
+test('aggregate waiting results are not represented as inaccessible and retry failed sources incrementally', () => {
+    const detail = { id: 106841, mediaType: 'tv', title: '繁花' };
+    const waiting = buildAggregatePage(detail, { results: [], meta: { found: 12, matched: 2, unchecked: 2 } }, 0);
+    assert.match(waiting.text, /有候选分享待核验/);
+    assert.doesNotMatch(waiting.text, /都无法访问/);
+    const partial = buildAggregatePage(detail, { results: [], meta: { providers: { pansousuo: { status: 'failed' } } } }, 0);
+    assert.ok(allCallbackData(partial.markup).includes('gc|tv|106841'));
 });

@@ -522,6 +522,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
                 if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
                     || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
+                if (mode === 'pending') return json({ enabled: true, results: [], meta: { found: 8, matched: 3, unchecked: 3 } });
                 if (mode === 'thin') return json({ enabled: true, results: [], meta: { provider: 'pansou', found: 1, matched: 0, verified: 0, unknown: 0, unchecked: 0, hidden: {}, hiddenCount: 0 } });
                 if (mode === 'verified-duplicate') return json({
                     enabled: true,
@@ -544,6 +545,9 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                     ],
                     meta: {
                         provider: 'pansou', found: 40, matched: 9, verified: 4, unknown: 0,
+                        ...(mode === 'failed-source' ? { providers: {
+                            pansou: { status: 'ok' }, pansousuo: { status: aggregateCalls.length === 1 ? 'failed' : 'ok' }
+                        } } : {}),
                         unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length === 1 ? 5 : 0,
                         hidden: { invalid: 3, cancelled: 1, restricted: 1 }, hiddenCount: 5
                     }
@@ -863,7 +867,9 @@ async function runFavoriteFromStickyHeaderFlow() {
 }
 
 async function runHeroArtworkFlow() {
-    await command('Network.setCacheDisabled', { cacheDisabled: true });
+    // Test normal cache reuse between the foreground cover and CSS artwork.
+    // DevTools disabling all caching can force a separate CSS fetch in Chromium.
+    await command('Network.setCacheDisabled', { cacheDisabled: false });
     await command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     const hue = "Number(getComputedStyle(document.documentElement).getPropertyValue('--ambient-h'))";
     const blueTint = `Math.abs(((${hue} + 360) % 360) - 262) < 4`;
@@ -1563,7 +1569,7 @@ async function runAggregateModuleFlow() {
     assert.ok(rows[2].includes('需要提取码'));
     assert.ok(!rows.some(text => text.includes('Agg Duplicate')), 'a share already listed as a direct link is not repeated');
     const summary = await evaluate("document.getElementById('aggregateSummary').textContent");
-    assert.ok(summary.includes('聚合源返回 40 条') && summary.includes('标题匹配 9 条') && summary.includes('核验可用') && summary.includes('1 条已在上方其他来源中'));
+    assert.ok(summary.includes('聚合源返回 40 条') && summary.includes('标题匹配 9 条') && summary.includes('核验可用 3 条') && summary.includes('1 条需要提取码') && summary.includes('1 条已在上方其他来源中'));
     assert.ok(summary.includes('失效或已取消 4') && summary.includes('分享者受限 1') && summary.includes('5 条待核验'));
     assert.equal(await evaluate("document.getElementById('aggregateList').closest('#resourcesSection') !== null"), true);
     await evaluate("document.querySelector('#aggregateList .link-item:nth-child(2) .link-copy').click()");
@@ -1578,6 +1584,19 @@ async function runAggregateModuleFlow() {
     assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('resume=1'));
     assert.equal(await evaluate("document.getElementById('aggregateSummary').textContent.includes('待核验')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
+
+    await open('failed-source', 'Test Movie');
+    await waitFor("document.querySelector('#aggregateActions button')?.textContent === '重试聚合来源'");
+    await evaluate("document.querySelector('#aggregateActions button').click()");
+    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button') === null");
+    const retryQuery = (await evaluate('window.__smoke.aggregateCalls'))[1];
+    assert.match(retryQuery, /resume=1/);
+    assert.doesNotMatch(retryQuery, /refresh=1/);
+    assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
+
+    await open('pending', 'Test Movie');
+    await waitFor("document.querySelector('#aggregateList').textContent.includes('有候选分享待核验')");
+    assert.equal(await evaluate("document.querySelector('#aggregateList').textContent.includes('都无法访问')"), false);
 
     await open('stale-error', 'Test Movie');
     await waitFor("document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");

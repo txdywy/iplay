@@ -374,8 +374,11 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
             providers,
             found,
             matched,
-            // Checked on Quark and reachable; unconfirmed ones are counted apart.
+            // Preserve the older verified total; an openable share and one
+            // that still needs an unknown passcode are distinct user outcomes.
             verified: results.length - unknown,
+            available: results.filter(result => result.status === 'available').length,
+            passcodeRequired: results.filter(result => result.status === 'passcode_required').length,
             unknown,
             contentPending: results.filter(result => result.contentPending).length,
             unchecked,
