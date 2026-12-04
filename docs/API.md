@@ -481,12 +481,14 @@ GET /api/resource/aggregate?q={query}&id={id}&type={movie|tv}&year={year}&refres
     "source": "tg:channel", "datetime": "2025-06-01T00:00:00.000Z"
   }],
   "meta": {"provider": "multiple", "providers": {"pansou": {"status": "ok", "found": 131}, "pansousuo": {"status": "ok", "found": 5}},
-           "found": 136, "matched": 14, "verified": 1, "unknown": 0, "unchecked": 0,
+           "found": 136, "matched": 14, "verified": 1, "available": 1, "passcodeRequired": 0, "unknown": 0, "unchecked": 0,
            "hidden": {"invalid": 9, "cancelled": 1, "restricted": 3}, "hiddenCount": 13, "cacheExpiresAt": 0}
 }
 ```
 
 `status` 为 `available`（令牌已颁发；`passcodeVerified` 表示提取码经验证可用）、`passcode_required`（需要提取码但没有可验证的提取码）或 `unknown`（检查没有结论）。`contentMatch` 表示分享自己的标题或文件夹名匹配作品，且没有明确的年份冲突；刻意混淆的名字无法确认，仅不带这个标记。令牌、分享者等夸克返回的其他字段不会缓存或返回。
+
+统计中，`meta.available` 只计可访问的分享，`meta.passcodeRequired` 单列缺少可用提取码的分享。`meta.verified` 保留历史口径，包含这两类；`unknown` 为检查无结论，`unchecked` 为尚未检查。
 
 盘搜索的分享来源标为 `index:pansousuo`。`meta.providers` 分别提供候选数和 `ok`、`failed` 或 `cooldown` 状态。成功结果缓存 10 分钟，单个来源失败、候选过少或有 `unknown`、`unchecked`、`contentPending` 时缓存 2 分钟。`resume=1` 从仍未核验的分享继续，并保留已有结论；首次搜索有聚合源失败时，续查只重试失败来源，并继续核验其他来源的剩余分享。续查不会延长结论的有效期：缓存最长到首次搜索后 10 分钟。没有剩余工作时直接返回已缓存的结果。机器人对夸克的请求上限为 22 次，给 Telegram 自身的调用留出余量。`refresh=1` 重新查询聚合源，单个分享的核验结果仍缓存 5 分钟。设置 `PANSOU_API_URL=off` 可关闭 PanSou，`PANSOUSUO_SEARCH=1` 启用盘搜索，`AGGREGATE_SEARCH=0` 关闭整个模块。使用资源限流器，但按 `aggregate` 单独计数：每个 IP 每分钟最多 10 次聚合搜索，与 `/api/resource` 的 10 次资源扫描互不占用。同一聚合源在 90 秒内有两个不同查询失败后暂缓访问，每个失败关键词独立到期。所有源都在冷却期时，非 `refresh` 请求返回 `503`（`Retry-After: 60`），避免每个访客都等待超时；整体期限 28 秒（机器人为 20 秒），对夸克的每一步检查都受这个期限约束。有 `unknown` 结果时，`meta.checkFailures` 按原因计数（如 `timeout`、`http_429`、`code_<夸克代码>`、`budget`、`deadline`、`subrequest_limit`、`network`），只含这些固定词，便于判断是夸克变慢、被限流还是 Worker 自身的上限。正式环境用 `AGGREGATE_SNAPSHOT` Durable Object 原子保存结果，拒绝旧发布或基于过期快照的续查覆盖更新结果。聚合检查对夸克最多 32 次请求（约 16 个分享），不读写单个分享的缓存（整个聚合结果已缓存）；平台请求数到达上限时立即停止，剩余候选计入 `unchecked` 而不是 `unknown`。
 

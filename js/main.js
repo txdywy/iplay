@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.90';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.91';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,20 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.90';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.90';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.90';
-import { RELEASE_VERSION } from './release.js?v=1.0.90';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.90';
+} from './scorer.js?v=1.0.91';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.91';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.91';
+import { RELEASE_VERSION } from './release.js?v=1.0.91';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.91';
 import {
     findExactMatch,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.90';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.90';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.90';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.90';
+} from './match.js?v=1.0.91';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.91';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.91';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.91';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -1455,7 +1455,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.90 named the listing post as well.
+    // Marks saved before 1.0.91 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -2997,8 +2997,11 @@ function resetAggregateModule() {
     updateResourceToolbar();
 }
 
-function aggregateSummaryText(meta, duplicates) {
-    const parts = [`聚合源返回 ${meta.found ?? 0} 条`, `标题匹配 ${meta.matched ?? 0} 条`, `核验可用 ${meta.verified ?? 0} 条`];
+function aggregateSummaryText(meta, duplicates, results) {
+    const available = meta.available ?? results.filter(item => item.status === 'available').length;
+    const passcodeRequired = meta.passcodeRequired ?? results.filter(item => item.status === 'passcode_required').length;
+    const parts = [`聚合源返回 ${meta.found ?? 0} 条`, `标题匹配 ${meta.matched ?? 0} 条`, `核验可用 ${available} 条`];
+    if (passcodeRequired) parts.push(`${passcodeRequired} 条需要提取码`);
     if (duplicates) parts.push(`${duplicates} 条已在上方其他来源中`);
     if (meta.contentPending) parts.push(`${meta.contentPending} 条内容待读取`);
     const failed = Object.entries(meta.providers || {}).filter(([, value]) => value.status !== 'ok');
@@ -3070,12 +3073,13 @@ function renderAggregate(retry) {
     // A live region re-announces every write; write only when it changes.
     const lastSuccess = aggregateState.fetchedAt ? new Date(aggregateState.fetchedAt).toLocaleTimeString() : '';
     const status = aggregateState.error ? `本次聚合更新失败，显示上次结果${lastSuccess ? `（${lastSuccess}）` : ''} · ` : '';
-    const summary = status + aggregateSummaryText(meta, all.length - items.length);
+    const summary = status + aggregateSummaryText(meta, all.length - items.length, all);
     if (els.aggregateSummary.textContent !== summary) setText(els.aggregateSummary, summary);
     // Say why the list is empty: every share may already be listed above.
     const emptyLabel = all.length > 0 ? '聚合源找到的分享都已在上方其他来源中'
-        : meta.matched ? '匹配到的分享暂时都无法访问，已为你隐藏'
-            : '聚合源暂未找到这部作品的夸克分享';
+        : Number(meta.unchecked) > 0 ? '有候选分享待核验，暂无可展示的链接'
+            : meta.matched ? '匹配到的分享不符合展示条件，原因见上方统计'
+                : '聚合源暂未找到这部作品的夸克分享';
     const options = {
         emptyLabel,
         itemClass: 'link-item',
@@ -3096,7 +3100,7 @@ function renderAggregate(retry) {
     const actions = [];
     // The public index answers with very different amounts from one call to the next.
     if (Object.values(meta.providers || {}).some(provider => provider.status !== 'ok') && retry) {
-        actions.push({ label: '重试聚合来源', onClick: () => retry({ refresh: true }) });
+        actions.push({ label: '重试聚合来源', onClick: () => retry({ resume: true }) });
     } else if ((meta.found ?? 0) < 5 && retry) actions.push({ label: '聚合源返回偏少，重新搜索', onClick: () => retry({ refresh: true }) });
     // Unchecked, unanswered and unread shares all resume the same way.
     const resumable = (Number(meta.unchecked) || 0) + (Number(meta.unknown) || 0) + (Number(meta.contentPending) || 0);

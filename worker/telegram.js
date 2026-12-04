@@ -243,10 +243,22 @@ export async function handleTelegramSetup(request, env) {
 // Bot API client
 
 async function callTelegram(env, method, payload, timeoutMs = TELEGRAM_TIMEOUT_MS, allowRetry = true) {
-    if (env[TELEGRAM_EFFECT] && (method === "sendMessage" || method === "sendPhoto")) {
-        return env[TELEGRAM_EFFECT](method, payload, () => callTelegramOnce(env, method, payload, timeoutMs, allowRetry));
+    const sends = method === "sendMessage" || method === "sendPhoto";
+    const durable = env[TELEGRAM_EFFECT];
+    const delivery = sends || method === "editMessageText";
+    try {
+        if (durable && sends) {
+            return await durable(method, payload, () => callTelegramOnce(env, method, payload, timeoutMs, false));
+        }
+        return await callTelegramOnce(env, method, payload, timeoutMs, allowRetry && !(durable && delivery));
+    } catch (error) {
+        if (delivery) error.telegramDelivery = true;
+        throw error;
     }
-    return callTelegramOnce(env, method, payload, timeoutMs, allowRetry);
+}
+
+function shouldRetryTelegramDelivery(env, error) {
+    return env[TELEGRAM_EFFECT] && error.telegramDelivery && (!error.telegramDefinitive || error.status === 429);
 }
 
 async function callTelegramOnce(env, method, payload, timeoutMs, allowRetry) {
@@ -278,7 +290,12 @@ async function callTelegramOnce(env, method, payload, timeoutMs, allowRetry) {
         // Only an explicit Bot API rejection establishes that no message was
         // sent; a timeout or generic upstream 5xx can be ambiguous.
         error.telegramDefinitive = data?.ok === false && response.status >= 400 && response.status < 500;
-        if (response.status === 429) error.status = 429;
+        if (response.status === 429) {
+            error.status = 429;
+            if (Number.isSafeInteger(retryAfter) && retryAfter > 0) {
+                error.telegramRetryAfterMs = Math.min(retryAfter, 86_400) * 1000;
+            }
+        }
         throw error;
     }
     return data.result;
@@ -571,6 +588,7 @@ async function handleTextMessage(message, env, ctx) {
         return await runSearch(chat, env, ctx, argument);
     } catch (error) {
         logEvent("warn", "telegram_search_failed", { error: logErrorMessage(error) });
+        if (shouldRetryTelegramDelivery(env, error)) throw error;
         return chat.send(`😵 搜索失败：${escapeHtml(describeError(error))}`);
     }
 }
@@ -815,7 +833,9 @@ async function sendDetailCard(chat, env, ctx, mediaType, id, season = null) {
             });
         } catch (error) {
             logEvent("warn", "telegram_photo_failed", { error: logErrorMessage(error) });
-            // After a timeout Telegram may still deliver the photo card.
+            // Retry an explicitly rejected rate-limited send from the inbox,
+            // and do not replace a potentially accepted photo with a new reply.
+            if (shouldRetryTelegramDelivery(env, error)) throw error;
             if (error?.status === 504) return null;
         }
     }
@@ -1011,6 +1031,7 @@ async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = 
         return await show(text, markup);
     } catch (error) {
         logEvent("warn", "telegram_resource_failed", { error: logErrorMessage(error) });
+        if (shouldRetryTelegramDelivery(env, error)) throw error;
         return show(`${resourceHeader(detail, "夸克资源")}\n\n😵 资源扫描失败：${escapeHtml(describeError(error))}`, retryMarkup);
     }
 }
@@ -1035,8 +1056,11 @@ function aggregateSourceLabel(source) {
 export function buildAggregatePage(detail, data, page) {
     const items = Array.isArray(data?.results) ? data.results.filter(item => safeHttpUrl(item?.url)) : [];
     const meta = data?.meta || {};
-    const lines = [resourceHeader(detail, "聚合搜索（已核验）")];
-    const summary = [`聚合源返回 ${Number(meta.found) || 0} 条，标题匹配 ${Number(meta.matched) || 0} 条，通过核验 ${Number(meta.verified) || 0} 条`];
+    const lines = [resourceHeader(detail, "聚合搜索")];
+    const available = meta.available ?? items.filter(item => item.status === "available").length;
+    const passcodeRequired = meta.passcodeRequired ?? items.filter(item => item.status === "passcode_required").length;
+    const summary = [`聚合源返回 ${Number(meta.found) || 0} 条，标题匹配 ${Number(meta.matched) || 0} 条，通过核验 ${available} 条`];
+    if (passcodeRequired) summary.push(`${passcodeRequired} 条需要提取码`);
     if (Number(meta.hiddenCount) > 0) summary.push(`已隐藏 ${Number(meta.hiddenCount)} 条失效、受限或非影视的分享`);
     if (Number(meta.unknown) > 0) summary.push(`${Number(meta.unknown)} 条暂未确认`);
     if (Number(meta.unchecked) > 0) summary.push(`${Number(meta.unchecked)} 条待核验`);
@@ -1060,9 +1084,9 @@ export function buildAggregatePage(detail, data, page) {
     });
     const { current, totalPages, entries } = pageFrom(pages, page);
     if (items.length === 0) {
-        lines.push("", Number(meta.matched) > 0
-            ? "匹配到的分享暂时都无法访问，已为你隐藏。"
-            : "聚合源暂未找到这部作品的夸克分享，可以稍后点“重新搜索”再试。");
+        lines.push("", Number(meta.unchecked) > 0 ? "有候选分享待核验，暂未确认可展示的链接。"
+            : Number(meta.matched) > 0 ? "匹配到的分享不符合展示条件，原因见上方统计。"
+                : "聚合源暂未找到这部作品的夸克分享，可以稍后点“重新搜索”再试。");
     }
     for (const { block } of entries) lines.push("", ...block);
 
@@ -1071,11 +1095,13 @@ export function buildAggregatePage(detail, data, page) {
         .filter(Boolean);
     const copyRows = [];
     for (let index = 0; index < copyButtons.length; index += 2) copyRows.push(copyButtons.slice(index, index + 2));
+    const sourcesPending = Object.values(meta.providers || {}).some(provider => provider.status !== "ok");
     const more = Number(meta.unchecked) > 0 || Number(meta.unknown) > 0 || Number(meta.contentPending) > 0;
     const markup = keyboard([
         ...copyRows,
         paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next)),
-        [button(more ? "🔄 继续核验" : "🔄 重新搜索", more ? "gc" : "gf", detail.mediaType, detail.id),
+        [button(more ? "🔄 继续核验" : sourcesPending ? "🔄 重试聚合来源" : "🔄 重新搜索",
+            more || sourcesPending ? "gc" : "gf", detail.mediaType, detail.id),
             button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]
     ]);
     return { text: lines.join("\n"), markup };
@@ -1088,11 +1114,14 @@ function aggregateRetryKeyboard(detail) {
 // Opened from a card it posts a message; paging and re-checks edit that message.
 async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, resume = false, cacheOnly = false, startedAt = Date.now() } = {}) {
     const detail = await getDetail(env, ctx, mediaType, id);
-    const header = resourceHeader(detail, "聚合搜索（已核验）");
+    const header = resourceHeader(detail, "聚合搜索");
     const retryMarkup = aggregateRetryKeyboard(detail);
     let targetId = messageId;
     if (!targetId && !cacheOnly) {
-        const placeholder = await chat.send(`${header}\n\n⏳ 正在聚合搜索并逐条到夸克核验，通常需要 10–20 秒…`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS).catch(() => null);
+        const placeholder = await chat.send(`${header}\n\n⏳ 正在聚合搜索并逐条到夸克核验，通常需要 10–20 秒…`, retryMarkup, TELEGRAM_QUICK_TIMEOUT_MS).catch(error => {
+            if (shouldRetryTelegramDelivery(env, error)) throw error;
+            return null;
+        });
         targetId = placeholder?.message_id ?? null;
     } else if (refresh || resume) {
         const progress = resume ? "正在继续核验…" : "正在重新搜索并核验…";
@@ -1132,6 +1161,7 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
         return await show(text, markup);
     } catch (error) {
         logEvent("warn", "telegram_aggregate_failed", { error: logErrorMessage(error) });
+        if (shouldRetryTelegramDelivery(env, error)) throw error;
         return show(`${header}\n\n😵 聚合搜索失败：${escapeHtml(describeError(error))}`, retryMarkup);
     }
 }
