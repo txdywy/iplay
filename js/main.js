@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.91';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.92';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,20 +6,21 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.91';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.91';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.91';
-import { RELEASE_VERSION } from './release.js?v=1.0.91';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.91';
+} from './scorer.js?v=1.0.92';
+import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.92';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.92';
+import { RELEASE_VERSION } from './release.js?v=1.0.92';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.92';
 import {
     findExactMatch,
+    getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.91';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.91';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.91';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.91';
+} from './match.js?v=1.0.92';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.92';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.92';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.92';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -670,7 +671,9 @@ function renderCandidatePicker(candidates, query, onSelect) {
         const meta = document.createElement('span');
         meta.className = 'mt-2 block text-xs text-cinema-400';
         const rating = toFiniteNumber(candidate.tmdbRating);
-        meta.textContent = [candidate.year || '年份未知', candidateTypeLabel(candidate),
+        const season = getTmdbCandidateSeason(candidate);
+        meta.textContent = [candidate.seasonYear || candidate.year || '年份未知', candidateTypeLabel(candidate),
+            season ? `第 ${season} 季` : null,
             rating !== null && rating > 0 ? `TMDB ${formatRating(rating)}` : null].filter(Boolean).join(' · ');
 
         const score = Number(candidate.matchScore);
@@ -1455,7 +1458,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.91 named the listing post as well.
+    // Marks saved before 1.0.92 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -3999,7 +4002,7 @@ async function handleSearch({ historyMode = 'push' } = {}) {
         const tmdbResults = tmdbSearch && Array.isArray(tmdbSearch.results) ? tmdbSearch.results : [];
         const requestedSeason = Number(tmdbSearch?.searchMeta?.season) || null;
         // A season belongs to a series; a film found by "第2部" has none.
-        const seasonFor = item => (requestedSeason !== null && item?.mediaType === 'tv' ? requestedSeason : null);
+        const seasonFor = item => getTmdbCandidateSeason(item, requestedSeason);
         const titleMatchScore = toFiniteNumber(tmdbSearch?.searchMeta?.matchScore);
         // An exact actor name outranks works that merely contain it, such as
         // documentaries or compilations; an equally exact title still wins.

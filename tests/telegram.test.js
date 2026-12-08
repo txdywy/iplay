@@ -16,6 +16,7 @@ import {
     parseCommand
 } from '../worker/telegram.js';
 import { tmdbDetail } from './fixtures/tmdb.js';
+import { SIGNAL, SIGNAL_FILM } from './fixtures/signal.js';
 import { WPZY_EMPTY_SEARCH_HTML } from './fixtures/wpzy-search.js';
 
 // Reserved provider bot ID zero plus an explicit mock sentinel; cannot authenticate.
@@ -191,6 +192,23 @@ test('ambiguous titles become candidate buttons and a selected candidate opens i
     const card = sent().at(-1);
     assert.equal(card.method, 'sendMessage', 'a card without a poster falls back to text');
     assert.match(card.body.text, /<b>英雄<\/b> \(2002\)/);
+});
+
+test('Signal alias opens season two and the ambiguous English title offers both works', async t => {
+    const { sent } = setup(t, { tmdb: { '/tv/64840': SIGNAL, '/movie/752422': SIGNAL_FILM } });
+    await deliver(textMessage('信号2'));
+    const links = card => card.body.reply_markup.inline_keyboard.flat().flatMap(entry => entry.url ? [new URL(entry.url)] : []);
+    const opened = links(sent().at(-1)).find(url => url.searchParams.get('id') === '64840');
+    assert.equal(opened.searchParams.get('season'), '2');
+
+    await deliver(textMessage('The Second Signal'));
+    const picker = sent().at(-1);
+    assert.deepEqual(allCallbackData(picker.body.reply_markup), ['d|tv|64840|2', 'd|movie|752422|']);
+    const labels = picker.body.reply_markup.inline_keyboard.flat().map(button => button.text);
+    assert.match(labels[0], /2026.*第 2 季/);
+    assert.match(labels[1], /2020/);
+    await deliver(callback('d|tv|64840|2'));
+    assert.equal(links(sent().at(-1)).find(url => url.searchParams.get('id') === '64840').searchParams.get('season'), '2');
 });
 
 test('resource buttons scan Quark links with copyable passwords and page in place', async t => {
