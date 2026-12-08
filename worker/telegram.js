@@ -6,7 +6,7 @@
 
 import { calculateRecommendationScore, getRecommendationLabel, normalizeGenres } from '../js/scorer.js';
 import { formatSeasonEpisodeCounts, formatSeasonTotals } from '../js/seasons.js';
-import { pickBestTmdbMatch, rankTmdbCandidates, shouldConfirmTmdbCandidate } from '../js/match.js';
+import { getTmdbCandidateSeason, pickBestTmdbMatch, rankTmdbCandidates, shouldConfirmTmdbCandidate } from '../js/match.js';
 import {
     MAX_QUERY_LENGTH,
     checkRateLimit,
@@ -348,9 +348,12 @@ function formatRatingText(rating, votes) {
 }
 
 function candidateLabel(item) {
-    const year = item.year ? ` (${item.year})` : "";
+    const displayYear = item.seasonYear || item.year;
+    const year = displayYear ? ` (${displayYear})` : "";
+    const season = getTmdbCandidateSeason(item);
+    const seasonLabel = season ? ` · 第 ${season} 季` : "";
     const rating = Number(item.tmdbRating) > 0 ? ` ⭐${Number(item.tmdbRating).toFixed(1)}` : "";
-    return truncate(`${mediaIcon(item.mediaType)} ${item.title || item.originalTitle || "未命名"}${year}${rating}`, 60);
+    return truncate(`${mediaIcon(item.mediaType)} ${item.title || item.originalTitle || "未命名"}${year}${seasonLabel}${rating}`, 60);
 }
 
 function safeHttpUrl(value) {
@@ -719,7 +722,7 @@ async function runSearch(chat, env, ctx, query) {
     }
 
     // A requested season only applies to series; a movie rejects it.
-    const seasonFor = item => (requestedSeason && item.mediaType === "tv" ? requestedSeason : "");
+    const seasonFor = item => getTmdbCandidateSeason(item, requestedSeason) ?? "";
     const ranked = rankTmdbCandidates(results);
     const candidate = pickBestTmdbMatch(ranked, query) || (ranked.length === 1 ? ranked[0] : null);
 

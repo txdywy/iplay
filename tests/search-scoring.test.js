@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../worker/_worker.js';
+import { SIGNAL, SIGNAL_FILM } from './fixtures/signal.js';
 import { PERFORMANCE_SEARCH_QUERY, searchPerformanceResults, searchPerformanceAlias } from './fixtures/search-performance.js';
 
 function setup(t, upstream) {
@@ -162,4 +163,62 @@ test('a literal title ending in an animation suffix takes priority over the genr
         assert.equal(data.searchMeta.normalizedQuery, title);
         assert.deepEqual(data.results.map(item => item.id), [1]);
     }
+});
+
+
+test('verified season aliases select the correct series and season year with one lookup', async t => {
+    const calls = setup(t, url => url.pathname === '/3/tv/64840' ? Response.json(SIGNAL) : new Response(null, { status: 404 }));
+    for (const query of ['信号2', '信號２', '第二个信号', '第二個信號', 'Signal: Part 2', '두 번째 시그널',
+        '信号第二季 2026', 'The Second Signal 2026', 'The Second Signal S02', 'The Second Signal 电视剧']) {
+        calls.length = 0;
+        const data = await search(query);
+        assert.deepEqual(data.results.map(({ id, mediaType, season, seasonYear }) => ({ id, mediaType, season, seasonYear })),
+            [{ id: 64840, mediaType: 'tv', season: 2, seasonYear: '2026' }], query);
+        assert.equal(data.results[0].year, '2016', 'keep the real series year for other integrations');
+        assert.equal(data.searchMeta.season, 2);
+        assert.equal(data.searchMeta.confidence, 'high');
+        assert.deepEqual(calls.map(url => url.pathname), ['/3/tv/64840']);
+    }
+});
+
+test('bare ambiguous English title keeps both works and scopes the season to TV only', async t => {
+    const calls = setup(t, url => Response.json(url.pathname === '/3/tv/64840' ? SIGNAL : SIGNAL_FILM));
+    const data = await search('The Second Signal');
+    assert.deepEqual(data.results.map(({ id, season, matchScore }) => [id, season, matchScore]), [[64840, 2, 1], [752422, undefined, 1]]);
+    assert.equal(data.searchMeta.season, null);
+    assert.deepEqual(calls.map(url => url.pathname).sort(), ['/3/movie/752422', '/3/tv/64840']);
+});
+
+test('plain series titles, an explicitly dated film, and numbered films use ordinary search', async t => {
+    const dune = { id: 693134, title: '沙丘2', release_date: '2024-03-01', media_type: 'movie' };
+    const calls = setup(t, url => {
+        if (url.pathname === '/3/movie/752422') return Response.json(SIGNAL_FILM);
+        if (url.pathname === '/3/tv/64840') return Response.json(SIGNAL);
+        if (url.pathname === '/3/movie/693134') return Response.json(dune);
+        const query = url.searchParams.get('query');
+        return Response.json({ results: query?.startsWith('The Second Signal')
+            ? [{ ...SIGNAL_FILM, media_type: 'movie' }] : query === '信号' ? [{ ...SIGNAL, media_type: 'tv' }] : [dune] });
+    });
+    for (const [query, id] of [['The Second Signal 2020', 752422], ['信号', 64840], ['沙丘2', 693134]]) {
+        calls.length = 0;
+        const data = await search(query);
+        assert.equal(data.results[0].id, id);
+        assert.equal(data.results[0].season, undefined);
+        assert.equal(data.searchMeta.season, null);
+        assert.equal(data.searchMeta.strategy, 'direct');
+        assert.equal(calls[0].pathname, '/3/search/multi');
+    }
+});
+
+test('unverified season falls back to ordinary search and is not browser-cached', async t => {
+    const calls = setup(t, url => url.pathname === '/3/tv/64840'
+        ? Response.json({ ...SIGNAL, seasons: SIGNAL.seasons.slice(0, 1) })
+        : Response.json({ results: [] }));
+    const response = await worker.fetch(new Request('https://worker.test/api/tmdb/search?q=Signal%20Part%202'), {
+        TMDB_API_KEY: 'test-only', API_RATE_LIMITER: { limit: async () => ({ success: true }) }
+    }, { waitUntil() {} });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual((await response.json()).results, []);
+    assert.ok(calls.some(isTitleSearch));
 });

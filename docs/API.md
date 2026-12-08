@@ -135,7 +135,9 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/search?q=流浪地球"
 
 片名后的「动画片」和「动画版」会按 TMDB 动画类型筛选电影及剧集。完整片名的精确匹配仍优先于后缀解析。
 
-`matchScore` 范围为 `0-1`，综合标题精确/包含/编辑距离、年份和媒体类型；`matchConfidence` 为 `high`、`medium` 或 `low`。`searchMeta.strategy` 可为 `direct`、`normalized`、`typed`、`external-id` 或 `douban-alias`，便于诊断本次命中的路径。
+`matchScore` 范围为 `0-1`，综合标题精确/包含/编辑距离、年份和媒体类型；`matchConfidence` 为 `high`、`medium` 或 `low`。`searchMeta.strategy` 可为 `direct`、`normalized`、`typed`、`external-id` 、`douban-alias` 或 `season-alias`，便于诊断本次命中的路径。
+
+经核实的季度别名结果可附带自己的 `season`（季号）和 `seasonYear`（该季首播年，字符串）。选中后应优先使用候选的季号；同名电影没有这些字段。原有 `year` 仍表示剧集首播年。
 
 多类型搜索结果中若有演员（`known_for_department: Acting`）的中文名或原名与整个查询完全相同（忽略标点和空白），`searchMeta` 会附带 `exactPerson: { id, name }`。含中文的查询在首轮没有精确片名时随即停止标题回退，例如“张译”只请求一次 TMDB，不再请求 en-US 或豆瓣别名；拉丁字母姓名仍执行 en-US 回查，因为它可能找到外语作品的精确英文片名（如 `Ran`）。导演等非演员人物不产生该提示。
 

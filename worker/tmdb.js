@@ -807,7 +807,10 @@ async function buildTmdbSearchResponse(ranked, intent, attempts, { exactPerson =
     const results = ranked
         .filter(entry => entry.match.score >= SEARCH_AUTO_MATCH_SCORE)
         .slice(0, SEARCH_MAX_RESULTS)
-        .map(entry => normalizeTmdbItem(entry.item, entry.mediaType, entry.match))
+        .map(entry => {
+            const item = normalizeTmdbItem(entry.item, entry.mediaType, entry.match);
+            return item && entry.season ? { ...item, season: entry.season, seasonYear: entry.seasonYear } : item;
+        })
         .filter(Boolean);
 
     const body = {
@@ -1201,6 +1204,55 @@ async function buildTmdbPersonPayload(query, env, ctx, { personId, offset, limit
     } };
 }
 
+// TMDB search indexes series, not their separately marketed seasons. Only
+// verified aliases can opt in here; a trailing number alone may be a film title.
+const SEARCH_SEASON_ALIASES = [
+    {
+        id: 64840,
+        season: 2,
+        year: "2026",
+        aliases: new Set([
+            "信号2", "信號2", "信号第二季", "信號第二季", "信号第2季", "信號第2季",
+            "第二个信号", "第二個信號", "Signal Part 2", "두번째 시그널"
+        ].map(compactSearchText)),
+        sharedTitle: compactSearchText("The Second Signal"),
+        sameNameMovie: { id: 752422, year: "2020" }
+    }
+];
+
+function findSeasonSearchAlias(intent) {
+    if (intent.mediaType === "movie") return null;
+    const title = compactSearchText(cleanSearchTitle(intent.originalQuery, "", extractSearchYear(intent.originalQuery).match));
+    const normalized = compactSearchText(intent.normalizedQuery);
+    for (const alias of SEARCH_SEASON_ALIASES) {
+        if ((intent.year && intent.year !== alias.year) || (intent.season && intent.season !== alias.season)) continue;
+        const shared = title === alias.sharedTitle || (intent.season === alias.season && normalized === alias.sharedTitle);
+        if (shared || alias.aliases.has(title)) {
+            return { alias, includeMovie: shared && !intent.mediaType && !intent.year && !intent.season };
+        }
+    }
+    return null;
+}
+
+async function resolveSeasonSearchAlias({ alias, includeMovie }, env, ctx, deadline) {
+    const detailParams = { language: "zh-CN", append_to_response: "external_ids,credits" };
+    const getTitle = type => fetchTmdbJson(
+        `/${type}/${type === "tv" ? alias.id : alias.sameNameMovie.id}`,
+        detailParams, env, ctx, { deadline }
+    );
+    const [series, movie] = await Promise.all([getTitle("tv"), includeMovie ? getTitle("movie") : null]);
+    if (toSafeTmdbId(series.id) !== alias.id
+        || !normalizeTmdbSeasons(series, "tv").some(season => season.seasonNumber === alias.season)) return null;
+    if (includeMovie && (toSafeTmdbId(movie?.id) !== alias.sameNameMovie.id
+        || getTmdbYear(movie, "movie") !== alias.sameNameMovie.year)) return null;
+
+    const match = { score: 1, confidence: "high", method: "season-alias-exact", strategy: "season-alias" };
+    return [
+        { item: series, mediaType: "tv", match, season: alias.season, seasonYear: alias.year },
+        ...(includeMovie ? [{ item: movie, mediaType: "movie", match: { ...match, method: "title-exact" } }] : [])
+    ];
+}
+
 export async function handleTmdbSearch(query, env, ctx) {
     const queryCheck = validateRequiredText(query, "query");
     if (queryCheck.error) return queryCheck.error;
@@ -1287,6 +1339,24 @@ export async function handleTmdbSearch(query, env, ctx) {
                 logEvent("error", "tmdb_external_id_failed", { error: logErrorMessage(error) });
                 return errorResponse(error);
             }
+        }
+
+        const seasonAlias = findSeasonSearchAlias(intent);
+        if (seasonAlias) {
+            try {
+                const aliases = await resolveSeasonSearchAlias(seasonAlias, env, ctx, deadline);
+                if (aliases) {
+                    const season = seasonAlias.includeMovie ? null : seasonAlias.alias.season;
+                    return await buildTmdbSearchResponse(aliases, { ...intent, season, mediaType: season ? "tv" : null },
+                        seasonAlias.includeMovie ? 2 : 1, { cacheable: true });
+                }
+            } catch (error) {
+                logEvent("warn", "tmdb_season_alias_unavailable", { error: logErrorMessage(error) });
+                if (shouldStopSearchFallback(error)) throw error;
+            }
+            // If metadata temporarily lacks the season, keep normal search
+            // available but don't cache a response that omits the alias.
+            degraded = true;
         }
 
         ranked = await runSearch("/search/multi", intent.originalQuery, "zh-CN");

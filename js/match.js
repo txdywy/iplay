@@ -107,3 +107,10 @@ export function shouldConfirmTmdbCandidate(results) {
     if (topScore === null || secondScore === null) return false;
     return topScore - secondScore < CLOSE_MATCH_GAP;
 }
+
+
+export function getTmdbCandidateSeason(item, legacySeason = null) {
+    if (item?.mediaType !== 'tv') return null;
+    const value = Number(item.season ?? legacySeason);
+    return Number.isSafeInteger(value) && value > 0 && value <= 99 ? value : null;
+}

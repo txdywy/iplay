@@ -186,6 +186,16 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                     'No Poster Movie': 117,
                 };
                 window.__smoke.posterlessMode = ['No Poster Movie'].includes(query) ? query : '';
+                if (query === '信号2' || query === 'The Second Signal') {
+                    const direct = query === '信号2';
+                    return json({
+                        results: [
+                            { ...candidate('信号', 64840), mediaType: 'tv', year: '2016', season: 2, seasonYear: '2026' },
+                            ...(direct ? [] : [{ ...candidate('The Second Signal', 752422), year: '2020' }])
+                        ],
+                        searchMeta: { matchScore: 1, matchedBy: 'season-alias-exact', season: direct ? 2 : null }
+                    });
+                }
                 if (query === 'Friends s99') {
                     return json({
                         results: [{ ...candidate('Friends', 118), mediaType: 'tv' }],
@@ -417,6 +427,13 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
             if (url.pathname === '/api/tmdb/detail') {
                 window.__smoke.detailCalls += 1;
                 const id = Number(url.searchParams.get('id'));
+                if (id === 64840 || id === 752422) {
+                    window.__smoke.detailResolved += 1;
+                    return json(id === 64840
+                        ? { ...candidate('信号', id), mediaType: 'tv', year: '2016',
+                            seasons: [{ seasonNumber: 2, name: '信号２', episodeCount: 8 }] }
+                        : { ...candidate('The Second Signal', id), year: '2020' });
+                }
                 if (url.searchParams.get('season') === '99') {
                     return json({ error: '未找到第 99 季，该剧目前有 10 季。' }, 404);
                 }
@@ -2038,6 +2055,24 @@ async function runCanonicalEnrichmentFlow() {
     assert.equal(resourceCalls[0].searchParams.get('year'), '2025');
 }
 
+async function runSeasonAliasFlow() {
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
+    await search('信号2');
+    await waitFor("window.__smoke.calls.some(call => call.includes('/api/tmdb/detail?id=64840&type=tv&season=2'))");
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), '2');
+
+    await command('Page.navigate', { url: baseUrl });
+    await search('The Second Signal');
+    await waitFor("document.querySelectorAll('#candidateList button').length === 2");
+    const labels = await evaluate("Array.from(document.querySelectorAll('#candidateList button'), button => button.textContent)");
+    assert.match(labels[0], /2026.*剧集.*第 2 季/);
+    assert.match(labels[1], /2020.*电影/);
+    await evaluate("document.querySelectorAll('#candidateList button')[1].click()");
+    await waitFor("window.__smoke.calls.some(call => call.includes('/api/tmdb/detail?id=752422&type=movie'))");
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null);
+}
+
 async function runMissingSeasonFlow() {
     await command('Page.navigate', { url: baseUrl });
     await waitFor("history.state?.kind === 'home'");
@@ -2408,6 +2443,7 @@ try {
     await runDetailRetryPreservesEnrichmentFlow();
     await runSharedIdentityValidationFlow();
     await runCanonicalEnrichmentFlow();
+    await runSeasonAliasFlow();
     await runMissingSeasonFlow();
     await runAlternatingResourceRetryFlow();
     await runCanonicalDetailRetryResourceFlow();
