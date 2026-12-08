@@ -2062,6 +2062,7 @@ async function runSeasonAliasFlow() {
     await waitFor("window.__smoke.calls.some(call => call.includes('/api/tmdb/detail?id=64840&type=tv&season=2'))");
     assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), '2');
 
+    await command('Page.navigate', { url: baseUrl });
     await search('The Second Signal');
     await waitFor("document.querySelectorAll('#candidateList button').length === 2");
     const labels = await evaluate("Array.from(document.querySelectorAll('#candidateList button'), button => button.textContent)");
