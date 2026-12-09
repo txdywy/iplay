@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { build } from 'esbuild';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { PERFORMANCE_SEARCH_QUERY, searchPerformanceResults, searchPerformanceAlias } from './fixtures/search-performance.js';
@@ -14,7 +15,13 @@ const { Request, Response } = globalThis;
 const root = fileURLToPath(new URL('..', import.meta.url));
 const baseRef = process.env.PERF_BASE_REF || '9a533773767ec6db4c6cd81bcd9c32a7d06c11be';
 const baselineSource = execFileSync('git', ['show', `${baseRef}:worker/_worker.js`], { cwd: root, encoding: 'utf8' });
-const currentSource = await readFile(new URL('../worker/_worker.js', import.meta.url), 'utf8');
+// The current Worker spans multiple modules. Bundle it before loading the
+// instrumented copy from a data URL, which cannot resolve relative imports.
+const bundle = await build({
+    absWorkingDir: root, entryPoints: ['worker/_worker.js'], bundle: true,
+    format: 'esm', platform: 'neutral', write: false
+});
+const currentSource = bundle.outputFiles[0].text;
 const releaseUrl = new URL('../js/release.js', import.meta.url).href;
 
 async function loadWorker(source, instrument = false) {
