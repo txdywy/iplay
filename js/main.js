@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.94';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.95';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,21 +6,21 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.94';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.94';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.94';
-import { RELEASE_VERSION } from './release.js?v=1.0.94';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.94';
+} from './scorer.js?v=1.0.95';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.95';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.95';
+import { RELEASE_VERSION } from './release.js?v=1.0.95';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.95';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.94';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.94';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.94';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.94';
+} from './match.js?v=1.0.95';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.95';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.95';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.95';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -62,7 +62,6 @@ const els = {
     dataNotice: document.getElementById('dataNotice'),
     wikiStatus: document.getElementById('wikiStatus'),
     posterStatus: document.getElementById('posterStatus'),
-    resourceSection: document.getElementById('resourcesSection'),
     resourceNotice: document.getElementById('resourcesNotice'),
 
     cover: document.getElementById('showCover'),
@@ -251,7 +250,12 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     button.dataset.mediaId = String(credit.id);
     button.dataset.mediaType = credit.mediaType || '';
     button.className = 'group flex min-w-0 flex-col overflow-hidden rounded-xl border border-cinema-700 bg-cinema-800 text-left transition-[transform,background-color,border-color] hover:-translate-y-0.5 hover:border-cinema-500 hover:bg-cinema-700/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-red';
-    button.setAttribute('aria-label', `查看${credit.mediaType === 'tv' ? '剧集' : '电影'} ${credit.title || '详情'}`);
+    // A visually hidden prefix, not aria-label: a label would replace the
+    // card's year, rating and role for screen readers.
+    const action = document.createElement('span');
+    action.className = 'sr-only';
+    action.textContent = `查看${credit.mediaType === 'tv' ? '剧集' : '电影'}：`;
+    button.appendChild(action);
 
     const image = document.createElement('img');
     image.className = 'aspect-[2/3] w-full object-cover bg-cinema-800';
@@ -528,7 +532,7 @@ function renderActorResults(personResult, query, searchId, searchOptions, { hist
     updateActorPaginationControls();
     els.actorResults.classList.remove('hidden');
     setSearchStatus(`已找到演员“${person.name || query}”，已加载 ${credits.length} / ${actorResultState.totalResults} 部作品`);
-    if (historyMode === 'push') updateActorHistory(query, person.id);
+    if (historyMode === 'push' && query) pushActorHistory(query, person.id);
     return true;
 }
 
@@ -918,14 +922,17 @@ function handlePosterLoadError() {
 let ambientPosterToken = 0;
 let lastAmbientSample = null;
 
+// The hue last set, kept here: reading it back with getComputedStyle forced
+// a style recalculation of the whole page.
+let ambientHue = DEFAULT_AMBIENT.hue;
+
 function setAmbient({ hue, chroma }) {
     const root = document.documentElement;
     // Turn the short way round the hue circle so a crossfade from amber to
     // violet does not pass through green.
-    const previous = Number.parseFloat(window.getComputedStyle(root).getPropertyValue('--ambient-h'));
-    const from = Number.isFinite(previous) ? previous : DEFAULT_AMBIENT.hue;
-    const turn = ((hue - from) % 360 + 540) % 360 - 180;
-    root.style.setProperty('--ambient-h', String(Math.round((from + turn) * 10) / 10));
+    const turn = ((hue - ambientHue) % 360 + 540) % 360 - 180;
+    ambientHue = Math.round((ambientHue + turn) * 10) / 10;
+    root.style.setProperty('--ambient-h', String(ambientHue));
     root.style.setProperty('--ambient-c', String(chroma));
 }
 
@@ -1768,6 +1775,10 @@ window.addEventListener('storage', async event => {
         const focusedList = (starredChanged || invalidChanged) ? document.activeElement?.closest('.link-list') : null;
         rerenderResourceLists(focusedList, starredChanged);
     }
+    // Another tab saved or removed a favourite: a stale 收藏 button here would
+    // toggle the opposite way of what it shows.
+    if (event.key === FAVORITES_KEY || event.key === null) renderFavorites();
+    if (event.key === RECENT_SEARCH_KEY || event.key === null) renderQuickSearches();
 });
 
 document.getElementById('resourceToolbar')?.addEventListener('click', async event => {
@@ -2372,7 +2383,7 @@ function renderWpzysResourceList(resources, meta, newUrls) {
             detail: meta.providerIssues?.wpzys === 'login_required'
                 ? '需要维护者更新上游登录态，其他来源不受影响'
                 : '论坛没有正常响应，已保留其他来源的结果',
-            iconName: 'comments', iconClass: 'text-accent-gold', progressClass: 'resource-progress-gold', isLoading: false
+            iconName: 'comments', iconClass: 'text-accent-gold', isLoading: false
         });
         return;
     }
@@ -2676,26 +2687,6 @@ function focusResultHeading() {
     });
 }
 
-async function safeTmdbSearch(query, options = {}) {
-    try {
-        return await TmdbAPI.search(query, options);
-    } catch (error) {
-        if (error?.name === 'AbortError') throw error;
-        console.warn('TMDB search failed:', error);
-        throw error;
-    }
-}
-
-async function safeTmdbPersonSearch(query, options = {}) {
-    try {
-        return await TmdbAPI.searchPerson(query, options);
-    } catch (error) {
-        if (error?.name === 'AbortError') throw error;
-        console.warn('TMDB person search failed:', error);
-        throw error;
-    }
-}
-
 function resetRatingBoxes() {
     if (els.doubanBackupBox) els.doubanBackupBox.classList.add('hidden');
 }
@@ -2781,11 +2772,6 @@ function pushActorHistory(query, personId) {
     url.searchParams.set('actor', query);
     if (personId) url.searchParams.set('person', String(personId));
     setAppHistoryState('pushState', { kind: 'actor', query, personId }, getAppHistoryUrl(url));
-}
-
-function updateActorHistory(query, personId) {
-    if (!query) return;
-    pushActorHistory(query, personId);
 }
 
 function pushDetailHistory(candidate, { replace = false, season = null } = {}) {
@@ -2968,6 +2954,7 @@ const AGGREGATE_HIDDEN_LABELS = [
     ['分享者受限', ['restricted', 'blocked']],
     ['提取码不符', ['passcode_mismatch']],
     ['非影视内容', ['not_video']],
+    ['不是本作品', ['other_work']],
     ['空分享', ['empty']]
 ];
 let aggregateState = null;
@@ -3016,6 +3003,7 @@ function resetAggregateModule() {
     clearNode(els.aggregateList);
     clearNode(els.aggregateActions);
     delete els.aggregateActions.dataset.signature;
+    els.aggregateSummary.removeAttribute('aria-busy');
     setText(els.aggregateSummary, '');
     setResourceCount(els.aggregateList, 0);
     updateResourceToolbar();
@@ -3098,6 +3086,7 @@ function renderAggregate(retry) {
     const lastSuccess = aggregateState.fetchedAt ? new Date(aggregateState.fetchedAt).toLocaleTimeString() : '';
     const status = aggregateState.error ? `本次聚合更新失败，显示上次结果${lastSuccess ? `（${lastSuccess}）` : ''} · ` : '';
     const summary = status + aggregateSummaryText(meta, all.length - items.length, all);
+    els.aggregateSummary.removeAttribute('aria-busy');
     if (els.aggregateSummary.textContent !== summary) setText(els.aggregateSummary, summary);
     // Say why the list is empty: every share may already be listed above.
     const emptyLabel = all.length > 0 ? '聚合源找到的分享都已在上方其他来源中'
@@ -3135,6 +3124,9 @@ function renderAggregate(retry) {
 function renderAggregateLoading() {
     if (!els.aggregatePanel) return;
     els.aggregatePanel.hidden = false;
+    // Busy while checking: the progress line is for sighted users; the
+    // result is what a screen reader should announce.
+    els.aggregateSummary.setAttribute('aria-busy', 'true');
     setText(els.aggregateSummary, '正在聚合搜索并逐条核验分享，通常需要几秒…');
     clearNode(els.aggregateActions);
     renderResourceStatus(els.aggregateList, {
@@ -3146,6 +3138,7 @@ function renderAggregateLoading() {
 function renderAggregateError(retry) {
     if (!els.aggregatePanel) return;
     els.aggregatePanel.hidden = false;
+    els.aggregateSummary.removeAttribute('aria-busy');
     setText(els.aggregateSummary, '');
     clearNode(els.aggregateActions);
     renderResourceStatus(els.aggregateList, {
@@ -3351,7 +3344,7 @@ function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
     };
     resourceScheduleCleanup = cleanup;
 
-    const canObserveResourceSection = els.resourceSection && typeof globalThis.IntersectionObserver === 'function';
+    const canObserveResourceSection = els.resourcesSection && typeof globalThis.IntersectionObserver === 'function';
     const idleStart = () => {
         if (isActiveSearch(searchId, loadId)) start();
     };
@@ -3360,7 +3353,7 @@ function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
         observer = new globalThis.IntersectionObserver(entries => {
             if (entries.some(entry => entry.isIntersecting)) start();
         }, { rootMargin: RESOURCE_OBSERVER_ROOT_MARGIN });
-        observer.observe(els.resourceSection);
+        observer.observe(els.resourcesSection);
         timeoutId = setTimeout(idleStart, RESOURCE_AUTO_START_MS);
     } else {
         if (typeof globalThis.requestIdleCallback === 'function') {
@@ -4010,7 +4003,7 @@ async function handleSearch({ historyMode = 'push' } = {}) {
         let tmdbSearch = null;
         let tmdbSearchError = null;
         try {
-            tmdbSearch = await safeTmdbSearch(query, searchOptions);
+            tmdbSearch = await TmdbAPI.search(query, searchOptions);
         } catch (error) {
             if (error?.name === 'AbortError') throw error;
             tmdbSearchError = error;
@@ -4033,7 +4026,7 @@ async function handleSearch({ historyMode = 'push' } = {}) {
 
         if (!hasReliableTitleMatch) {
             try {
-                personSearch = await safeTmdbPersonSearch(query, searchOptions);
+                personSearch = await TmdbAPI.searchPerson(query, searchOptions);
             } catch (error) {
                 if (error?.name === 'AbortError') throw error;
                 personSearchError = error;

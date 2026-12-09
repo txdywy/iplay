@@ -758,3 +758,42 @@ test('retrying the failed source keeps verified shares from the previously succe
     assert.deepEqual(result.results.map(item => item.url.split('/').at(-1)).sort(), ['newB', 'verifiedA']);
     assert.equal(world.calls.pansou.length, originalCalls, 'resuming scans only the missing source');
 });
+
+test('a share the index lists under this work but which holds another titled release is hidden', async t => {
+    const world = mockWorld(t, {
+        pansou: [
+            post('other-work', '庆余年 第二季 4K 全36集'),
+            post('garbled', '庆余年 第二季 4K'),
+            post('nickname', '庆余年 第二季'),
+            post('right', '庆余年 第二季 2024')
+        ],
+        shares: {
+            'other-work': { title: '密室逃生2 (2021) 4K【2025-03-13】', entries: ['密室逃生2.2021.2160p.mkv'] },
+            garbled: { title: 'Q 庆余N 1-2季 (2024)', entries: ['S02'] },
+            nickname: { title: 'qyn2 4K', entries: ['E01.mkv'] },
+            right: { title: '庆余年 第二季 (2024)', entries: ['庆余年2.E01.mkv'] }
+        }
+    });
+    const result = await (await aggregate(world, '庆余年', { extra: '&id=1&type=tv&year=2019' })).json();
+    assert.deepEqual(result.results.map(item => item.url.split('/').at(-1)).sort(), ['garbled', 'nickname', 'right']);
+    assert.equal(result.meta.hidden.other_work, 1);
+});
+
+test('a request the index refused does not count toward its shared cooldown', async t => {
+    let status = 403;
+    const world = mockWorld(t, {
+        pansou: () => { throw new Error('unused'); }
+    });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input, options) => new URL(String(input)).origin === PANSOU
+        ? new Response('', { status }) : realFetch(input, options);
+    for (const query of ['甲剧', '乙剧', '丙剧']) {
+        const response = await aggregate(world, query);
+        assert.equal(response.status, 502);
+    }
+    const down = [...world.cache.entries.keys()].filter(key => key.includes('aggregate-index-down'));
+    assert.equal(down.length, 0, 'refused requests leave no failure record');
+    status = 500;
+    await aggregate(world, '丁剧');
+    assert.ok([...world.cache.entries.keys()].some(key => key.includes('aggregate-index-down')), 'a server fault is recorded');
+});

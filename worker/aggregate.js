@@ -1,6 +1,6 @@
 import { createNonVideoCheck } from '../js/non-video.js';
 import {
-    cacheJson, createDeadline, createHttpError, errorResponse, fetchUpstream, forEachWithConcurrency,
+    cacheJson, createDeadline, createHttpError, errorResponse, escapeRegExp, fetchUpstream, forEachWithConcurrency,
     isDeadlineExpired, isObject, jsonResponse, logErrorMessage, logEvent, readJsonWithLimit,
     releaseUpstreamResponse, remainingDeadlineMs, serveCachedJson, withInFlight
 } from './core.js';
@@ -90,7 +90,7 @@ function cleanText(value, maxLength) {
         : '';
 }
 
-async function fetchPansouOnce(base, query, source, deadline) {
+async function fetchPansouOnce(base, query, source, deadline, signal) {
     const url = new URL(`${base}/api/search`);
     url.searchParams.set('kw', query);
     url.searchParams.set('cloud_types', 'quark');
@@ -98,11 +98,12 @@ async function fetchPansouOnce(base, query, source, deadline) {
     url.searchParams.set('src', source);
     const response = await fetchUpstream(url.href, {
         headers: { Accept: 'application/json' },
-        redirect: 'manual'
+        redirect: 'manual',
+        ...(signal ? { signal } : {})
     }, remainingDeadlineMs(deadline, PANSOU_ATTEMPT_TIMEOUT_MS));
     if (!response.ok) {
         await releaseUpstreamResponse(response);
-        throw createHttpError(`PanSou rejected with status ${response.status}`, 502, 'Aggregate search unavailable');
+        throw Object.assign(createHttpError(`PanSou rejected with status ${response.status}`, 502, 'Aggregate search unavailable'), { upstreamStatus: response.status });
     }
     const body = await readJsonWithLimit(response, MAX_PANSOU_BYTES);
     const items = body?.data?.merged_by_type?.quark;
@@ -123,7 +124,7 @@ async function fetchPansousuo(query, deadline) {
     }, remainingDeadlineMs(deadline, PANSOUSUO_TIMEOUT_MS));
     if (!response.ok) {
         await releaseUpstreamResponse(response);
-        throw createHttpError(`盘搜索 returned HTTP ${response.status}`, 502, 'Aggregate search unavailable');
+        throw Object.assign(createHttpError(`盘搜索 returned HTTP ${response.status}`, 502, 'Aggregate search unavailable'), { upstreamStatus: response.status });
     }
     const body = await readJsonWithLimit(response, MAX_PANSOUSUO_BYTES);
     if (!Array.isArray(body?.items)) throw createHttpError('盘搜索 returned invalid JSON', 502, 'Aggregate search unavailable');
@@ -146,13 +147,20 @@ async function fetchPansousuo(query, deadline) {
 const HEDGE_AFTER_MS = 2500;
 
 async function fetchPansou(base, query, sources, deadline) {
-    const attempt = source => fetchPansouOnce(base, query, source, deadline).then(
+    // Each attempt can be cancelled: the one that loses the race would
+    // otherwise keep downloading (up to MAX_PANSOU_BYTES) and parsing.
+    const controllers = new Map();
+    const attempt = source => {
+        const controller = new AbortController();
+        controllers.set(source, controller);
+        return fetchPansouOnce(base, query, source, deadline, controller.signal).then(
         items => ({ source, items }),
         error => {
-            logEvent('warn', 'aggregate_source_attempt_failed', { source, error: logErrorMessage(error) });
+            if (!controller.signal.aborted) logEvent('warn', 'aggregate_source_attempt_failed', { source, error: logErrorMessage(error) });
             throw error;
         }
     );
+    };
     const fuller = attempt(sources[0]);
     fuller.catch(() => {});
     if (sources.length === 1) return (await fuller).items;
@@ -168,7 +176,9 @@ async function fetchPansou(base, query, sources, deadline) {
     const faster = attempt(sources[1]);
     faster.catch(() => {});
     try {
-        return (await Promise.any([fuller, faster])).items;
+        const winner = await Promise.any([fuller, faster]);
+        for (const [source, controller] of controllers) if (source !== winner.source) controller.abort();
+        return winner.items;
     } catch (failure) {
         throw failure.errors?.[0] || createHttpError('Aggregate search timed out', 504, 'Upstream request timed out');
     }
@@ -278,7 +288,7 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous, q
         const result = await check(candidate);
         // A check cut short by the budget is not evidence about the share.
         if (result.status !== undefined || (!checked.has(candidate.id) && budget.remaining > 0)) checked.set(candidate.id, result);
-    });
+    }, 'aggregate_check_failed');
     // Quark answers a share now and then with a timeout or a limit. One more
     // pass, with whatever budget is left, settles most of those. When most of
     // the first pass failed, Quark is struggling: more requests would only
@@ -289,7 +299,7 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous, q
         if (isDeadlineExpired(deadline) || budget.remaining <= 0) return;
         const result = await check(candidate);
         if (result.status !== undefined) checked.set(candidate.id, result);
-    });
+    }, 'aggregate_check_failed');
     return checked;
 }
 
@@ -305,6 +315,31 @@ function contentNamesWork(result, matchesTitle, { year, mediaType }) {
             resourceTitleHasYear(text, year, mediaType, { strict: true, allowMissing: true })));
 }
 
+// Does the share's own title or a folder in it name the work at all? Loose on
+// purpose: releases garble names ("测L试Z剧", "庆余N"), so a name passes when
+// its characters appear with a little noise between them, or when the text
+// holds any two adjacent Han characters of it. An index listing a reused or
+// edited share under this work's name fails: 「密室逃生2」 names none of 庆余年.
+export function createLooseNameCheck(names) {
+    const letters = name => Array.from(String(name || '').normalize('NFKC').toLowerCase()).filter(char => /[\p{L}\p{N}]/u.test(char));
+    const patterns = [];
+    const bigrams = new Set();
+    for (const chars of names.map(letters).filter(chars => chars.length >= 2)) {
+        patterns.push(new RegExp(chars.map(escapeRegExp).join('[^]{0,2}'), 'u'));
+        for (let index = 1; index < chars.length; index += 1) {
+            if (/\p{Script=Han}/u.test(chars[index - 1]) && /\p{Script=Han}/u.test(chars[index])) bigrams.add(chars[index - 1] + chars[index]);
+        }
+    }
+    // A one-character name cannot be told apart from noise; keep everything.
+    if (patterns.length === 0) return () => true;
+    return text => {
+        const value = String(text || '').normalize('NFKC').toLowerCase();
+        if (patterns.some(pattern => pattern.test(value))) return true;
+        for (const bigram of bigrams) if (value.includes(bigram)) return true;
+        return false;
+    };
+}
+
 // A share is not the work when its own title says so, or when everything in
 // it is a book or soundtrack. A stray readme or poster beside the episodes
 // does not make it one.
@@ -314,7 +349,7 @@ function isNonVideoShare(result, isNonVideo) {
     return entries.length > 0 && entries.every(entry => isNonVideo(entry.name));
 }
 
-function buildResponse(candidates, checked, { found, matched, providers }, matchesTitle, identity, isNonVideo) {
+function buildResponse(candidates, checked, { found, matched, providers }, matchesTitle, identity, isNonVideo, namesWorkLoosely = () => true) {
     const results = [];
     const hidden = {};
     // Why the checks left unconfirmed came out that way, counted by reason.
@@ -338,6 +373,15 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
         }
         if (status === 'available' && isNonVideoShare(result, isNonVideo)) {
             hidden.not_video = (hidden.not_video || 0) + 1;
+            continue;
+        }
+        // The index named this work, but Quark says the share holds another:
+        // a share title that states a year is a full release name, and when
+        // neither it nor any folder names this work it is some other title.
+        // Year-less nicknames ("qyn2 4K", a character's name) are kept.
+        if (status === 'available' && /(?:^|\D)(?:19|20)\d{2}(?!\d)/.test(result.shareTitle || '')
+            && ![result.shareTitle, ...(result.entries || []).map(entry => entry.name)].some(namesWorkLoosely)) {
+            hidden.other_work = (hidden.other_work || 0) + 1;
             continue;
         }
         if (status !== undefined && status !== 'available' && status !== 'passcode_required') {
@@ -430,16 +474,30 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                     ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(query, deadline) } } : {})
                 };
                 // The alias lookup is bounded and cached; it must not delay the search.
-                const aliasesTask = getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
+                // A resume already carries them; looking them up again only spends subrequests.
+                const aliasesTask = previous?.aliases ? Promise.resolve(previous.aliases)
+                    : getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
                 const indexesResult = await Promise.all(Object.entries(indexes).filter(([name]) => !previous || failedNames.includes(name)).map(async ([name, index]) => {
                     // An index counts as down after two different searches failed
                     // within the window, so one hard query cannot block everyone.
                     const downKey = new Request(`https://aggregate-index-down-v3.local/?base=${encodeURIComponent(index.key)}`);
                     const failures = await readIndexFailures(downKey);
                     if (!refresh && !resume && failures.length >= INDEX_DOWN_QUERIES) return { name, status: 'cooldown' };
+                    const startedWith = remainingDeadlineMs(deadline, Number.POSITIVE_INFINITY);
                     try {
                         return { name, status: 'ok', items: await index.fetch() };
                     } catch (error) {
+                        // Only the index's own failures count toward the shared
+                        // cooldown: a request it refused (4xx other than 429) or a
+                        // timeout under a caller's shortened deadline says nothing
+                        // about whether it is up.
+                        const httpStatus = Number(error?.upstreamStatus) || 0;
+                        const notIndexFault = (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429)
+                            || startedWith < (name === 'pansousuo' ? PANSOUSUO_TIMEOUT_MS : PANSOU_ATTEMPT_TIMEOUT_MS);
+                        if (notIndexFault) {
+                            logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error), counted: false });
+                            return { name, status: 'failed', error };
+                        }
                         const failedAt = Date.now();
                         const canonical = query.normalize('NFKC').trim().toLowerCase();
                         const failedQueries = failures.filter(item => item.query !== canonical);
@@ -483,7 +541,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
             const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, quarkBudget);
-            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]));
+            const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]), createLooseNameCheck([query, ...aliases]));
             const partial = body.meta.unknown > 0 || body.meta.contentPending > 0 || body.meta.unchecked > 0 || found < THIN_INDEX_RESPONSE
                 || Object.values(providers).some(provider => provider.status !== 'ok');
             if (body.meta.checkFailures) logEvent('warn', 'aggregate_checks_inconclusive', { reasons: body.meta.checkFailures, candidates: candidates.length });

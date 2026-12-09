@@ -154,6 +154,11 @@ export function getErrorStatus(error, fallback = 500) {
 
 export async function fetchUpstream(url, options = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
     const controller = new AbortController();
+    // A caller's signal (a hedged request that lost) also cancels the fetch
+    // and any body still downloading.
+    const external = options.signal;
+    if (external?.aborted) controller.abort();
+    else external?.addEventListener?.("abort", () => controller.abort(), { once: true });
     const meta = {
         controller,
         timedOut: false,
@@ -398,7 +403,7 @@ export async function checkRateLimit(ip, path, env) {
     return checkLocalRateLimit(`${routeKey}:${ip}`, isQuarkStatus ? 30 : useResourceLimiter ? 10 : RATE_LIMIT);
 }
 
-export async function forEachWithConcurrency(items, concurrency, task) {
+export async function forEachWithConcurrency(items, concurrency, task, failureEvent = "task_failed") {
     const workerCount = Math.min(Math.max(1, concurrency), items.length);
     let nextIndex = 0;
 
@@ -410,7 +415,7 @@ export async function forEachWithConcurrency(items, concurrency, task) {
             try {
                 await task(items[index], index);
             } catch (error) {
-                logEvent("warn", "scheduled_refresh_failed", { error: logErrorMessage(error) });
+                logEvent("warn", failureEvent, { error: logErrorMessage(error) });
             }
         }
     }

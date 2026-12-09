@@ -33,15 +33,18 @@ export async function handleQuarkStatus(ids, ctx, { passcodes = [], content = fa
     }
     const uniqueIds = [...new Set(ids)];
     const codes = await parsePasscodes(passcodes, env);
-    // Token, one passcode attempt and one listing per share at most.
-    const budget = { remaining: uniqueIds.length * 3 };
+    // Token, one passcode attempt and one listing per share at most, within
+    // the 50 subrequests of a free-plan invocation: each share also reads and
+    // writes its cached verdict, which counts too (a full old 12-share batch
+    // would otherwise need 60).
+    const budget = { remaining: Math.min(uniqueIds.length * 3, 48 - uniqueIds.length * 2) };
     const results = new Map();
     const deadline = createDeadline(CHECK_BATCH_DEADLINE_MS);
     await forEachWithConcurrency(uniqueIds, CHECK_CONCURRENCY, async id => {
         results.set(id, await probeQuarkShare(id, ctx, {
             passcode: codes.get(id)?.code || '', listed: Boolean(codes.get(id)?.listed), listing: content, attempts, budget, timeoutMs: CHECK_STEP_TIMEOUT_MS, deadline
         }));
-    });
+    }, 'quark_check_failed');
     const status = id => results.get(id)?.status;
     const available = uniqueIds.filter(id => status(id) === 'available');
     const passcodeRequired = uniqueIds.filter(id => status(id) === 'passcode_required');

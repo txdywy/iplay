@@ -274,10 +274,10 @@ function* iterateResourceLinks(text) {
     }
 }
 
-function collectQuarkEntries(text, maxEntries = Number.POSITIVE_INFINITY, trackedUrls = null, extraEntries = null) {
+function collectQuarkEntries(text, maxEntries = Number.POSITIVE_INFINITY, trackedUrls = null, extraEntries = null, normalized = false) {
     if (!text) return [];
 
-    const normalizedText = normalizeResourcePageText(text);
+    const normalizedText = normalized ? text : normalizeResourcePageText(text);
     const links = iterateResourceLinks(normalizedText);
     const entries = new Map();
     const tracked = extraEntries instanceof Map ? extraEntries : null;
@@ -455,9 +455,13 @@ export function createResourceTitleMatcher(names, mediaType = null) {
     const isWord = char => /[\p{L}\p{N}]/u.test(char || "");
     return title => {
         const text = String(title || "").normalize("NFKC").toLowerCase();
-        for (const match of patterns.flatMap(pattern => Array.from(text.matchAll(pattern)))) {
-            const before = text.slice(0, match.index);
-            const after = text.slice(match.index + match[0].length);
+        // Lazy matches and bounded context: notes run to thousands of
+        // characters, and the prefix and suffix rules only look a few
+        // characters either side (the longest prefix word is three).
+        for (const pattern of patterns) for (const match of text.matchAll(pattern)) {
+            const before = text.slice(Math.max(0, match.index - 8), match.index);
+            const end = match.index + match[0].length;
+            const after = text.slice(end, end + 64);
             const previous = Array.from(before).at(-1);
             const next = Array.from(after)[0];
             const leftOk = !isWord(previous) || (/\p{N}/u.test(previous) && !/\p{N}/u.test(match[0][0]))
@@ -515,8 +519,8 @@ function isQuarkResourceText(text) {
     ));
 }
 
-function mapResourcePageQuarkEntries(text, resourceTitle, sourceUrl, trackedUrls = null, extraEntries = null) {
-    const entries = collectQuarkEntries(text, RESOURCE_MAX_QUARK_URLS_PER_PAGE, trackedUrls, extraEntries);
+function mapResourcePageQuarkEntries(text, resourceTitle, sourceUrl, trackedUrls = null, extraEntries = null, normalized = false) {
+    const entries = collectQuarkEntries(text, RESOURCE_MAX_QUARK_URLS_PER_PAGE, trackedUrls, extraEntries, normalized);
     const withSource = ({ url, password, _passwordRank, _passwordConflict }) => ({
             title: resourceTitle,
             url,
@@ -956,7 +960,9 @@ async function collectQuarkUrlsFromResources(resources, deadline = null, wpzySes
 
         page.status = "ok";
         const resource = resources[index];
-        const primaryEntries = mapResourcePageQuarkEntries(group.value.text, resource.title, group.value.sourceUrl);
+        // Both passes below read the same page; normalize it once.
+        group.value.normalizedText = normalizeResourcePageText(group.value.text);
+        const primaryEntries = mapResourcePageQuarkEntries(group.value.normalizedText, resource.title, group.value.sourceUrl, null, null, true);
         for (const item of primaryEntries) {
             if (!item.url) continue;
             const existing = quarkUrlsByUrl.get(item.url);
@@ -986,11 +992,12 @@ async function collectQuarkUrlsFromResources(resources, deadline = null, wpzySes
         const resource = resources[index];
         const extraEntries = new Map();
         const pageEntries = mapResourcePageQuarkEntries(
-            group.value.text,
+            group.value.normalizedText ?? normalizeResourcePageText(group.value.text),
             resource.title,
             group.value.sourceUrl,
             retainedUrls,
-            extraEntries
+            extraEntries,
+            true
         );
         pages[index].quarkUrls = [...pageEntries, ...extraEntries.values()]
             .map(item => serializeQuarkEntry(item, { includeRank: true }));

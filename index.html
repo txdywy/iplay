@@ -24,7 +24,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://image.tmdb.org">
-    <link href="./css/output.css?v=1.0.94" rel="stylesheet">
+    <link href="./css/output.css?v=1.0.95" rel="stylesheet">
     <link rel="preconnect" href="https://iplayw.hackx64.eu.org" crossorigin>
     <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..800&display=swap">
     <link rel="stylesheet" media="print" data-deferred-style href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..800&display=swap">
@@ -150,7 +150,7 @@
                         <div id="posterWrapper">
                             <img id="showCover" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="影视海报" width="400" height="600" loading="eager" decoding="async" fetchpriority="high" class="block aspect-[2/3] w-full rounded-lg border border-cinema-600/70 bg-cinema-800 object-cover">
                         </div>
-                        <p id="posterStatus" class="sr-only" aria-live="polite"></p>
+                        <p id="posterStatus" class="sr-only"></p>
                     </div>
                     <!-- Title + Subtitle -->
                     <div class="work-title">
@@ -203,7 +203,7 @@
                                 <h3 id="synopsisHeading" class="card-title" data-eyebrow="SYNOPSIS">剧情简介</h3>
                             </header>
                             <div id="wikiSummary" class="prose-body"></div>
-                            <p id="wikiStatus" class="sr-only" aria-live="polite"></p>
+                            <p id="wikiStatus" class="sr-only"></p>
                         </section>
                         <details id="tmdbOverviewPanel" class="card-row">
                             <summary class="disclosure">查看 TMDB 概述</summary>
@@ -273,7 +273,7 @@
                         <button type="button" class="res-filter-btn" data-resource-filter="all" aria-pressed="true">全部</button>
                         <button type="button" class="res-filter-btn" data-resource-filter="unopened" aria-pressed="false">只看未打开</button>
                     </div>
-                    <span id="resourceOpenedSummary" class="res-opened-summary" aria-live="polite"></span>
+                    <span id="resourceOpenedSummary" class="res-opened-summary"></span>
                     <button type="button" id="resourceClearOpened" class="res-clear" hidden>清除标记</button>
                 </div>
                 <div id="resourcesNotice" class="hidden" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -370,6 +370,6 @@
     <div id="toast" role="status" aria-live="polite" aria-atomic="true" class="pointer-events-none fixed bottom-5 left-1/2 w-max max-w-[min(90vw,28rem)] -translate-x-1/2 translate-y-20 opacity-0 transition-[translate,opacity] duration-200 bg-cinema-800 border border-cinema-600 text-cinema-100 px-5 py-3 rounded-xl shadow-xl text-sm z-50"></div>
 
     <footer id="releaseVersion" class="site-footer page-width" aria-label="当前应用版本">iPlay · </footer>
-    <script type="module" src="./assets/app.min.js?v=1.0.94"></script>
+    <script type="module" src="./assets/app.min.js?v=1.0.95"></script>
 </body>
 </html>
