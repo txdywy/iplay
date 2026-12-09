@@ -1092,14 +1092,29 @@ export async function handleResourceSearch(rawQuery, env, ctx, { refresh = false
     const { query, identity } = request;
 
     const deadline = createDeadline(Math.min(timeoutMs, RESOURCE_TOTAL_TIMEOUT_MS));
-    const wpzySession = await getWpzySession(env);
+    let wpzySession = await getWpzySession(env);
 
-    const sessionState = wpzySession.cookie && env.WPZY_CACHE_SESSION
+    let sessionState = wpzySession.cookie && env.WPZY_CACHE_SESSION
         ? getWpzyCacheSession(env.WPZY_CACHE_SESSION, wpzySession.cacheScope, deadline) : null;
     if (wpzySession.cookie && env.ENVIRONMENT === "production" && !sessionState) {
         return jsonResponse({ error: "WPZY cache coordination unavailable" }, 503);
     }
-    const generation = sessionState ? await sessionState() : 0;
+    let generation = 0;
+    let degraded = false;
+    if (sessionState) {
+        try {
+            generation = await sessionState();
+        } catch (error) {
+            if (error?.status !== 503) throw error;
+            // The member session cannot be coordinated. Search as a visitor
+            // instead of failing every provider: no member content is read or
+            // served, and By669, Zuidouyin and the channels still answer.
+            logEvent("warn", "wpzy_session_degraded", { error: logErrorMessage(error) });
+            wpzySession = { cookie: "", cacheScope: "anonymous" };
+            sessionState = null;
+            degraded = true;
+        }
+    }
     const options = { refresh, cacheOnly, wpzySession, identity, env, sessionState, generation, deadline };
     const response = cacheOnly
         ? await handleResourceSearchUncoalesced(query, ctx, options)
@@ -1113,6 +1128,7 @@ export async function handleResourceSearch(rawQuery, env, ctx, { refresh = false
     // cannot observe that scope, so never let them retain account-derived data.
     const headers = new Headers(clientResponse.headers);
     headers.set("Cache-Control", "no-store");
+    if (degraded) headers.set("X-iPlay-Degraded", "wpzy-session");
     return new Response(clientResponse.body, {
         status: clientResponse.status, statusText: clientResponse.statusText, headers
     });

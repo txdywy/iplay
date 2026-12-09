@@ -133,7 +133,9 @@ async function passcodeKey(passcode) {
  * was inconclusive, with `failure` naming why in a fixed word (timeout,
  * http_429, code_<n>, budget, deadline, subrequest_limit, ...). When the share asks for a passcode and one is supplied,
  * it is submitted once, unless the share has already refused
- * the allowed passcodes this hour; success is `passcodeVerified`.
+ * the allowed passcodes this hour; success is `passcodeVerified`. `listed`
+ * marks a passcode the Worker itself listed for the share, which is checked
+ * from its own allowance (see quark-attempts.js).
  * Every request is bounded by `deadline` when one is given; a step that would
  * start after it is skipped and the check is inconclusive.
  * `cache: false` skips the per-share cache, for a caller that caches its own
@@ -150,7 +152,7 @@ export async function probeQuarkShare(id, ctx, options = {}) {
     return result;
 }
 
-async function probeQuarkShareOnce(id, ctx, { passcode = '', listing = false, budget = null, attempts, timeoutMs = CHECK_TIMEOUT_MS, deadline = null, cache = true } = {}) {
+async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, listing = false, budget = null, attempts, timeoutMs = CHECK_TIMEOUT_MS, deadline = null, cache = true } = {}) {
     const extended = Boolean(passcode) || listing;
     const cacheKey = extended
         ? new Request(`https://quark-share-verify-v2-cache.local/${id}?pw=${await passcodeKey(passcode)}&list=${listing ? 1 : 0}`)
@@ -172,7 +174,7 @@ async function probeQuarkShareOnce(id, ctx, { passcode = '', listing = false, bu
             const reserveTimeout = stepTimeout();
             if (reserveTimeout === null) return { status: undefined, failure: 'deadline' };
             if (budget?.remaining === 0) return { status: undefined, failure: 'budget' };
-            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout, await passcodeKey(passcode));
+            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout, await passcodeKey(passcode), { listed });
             if (reservation?.known === 'refused') {
                 // Quark refused this very passcode within the hour.
                 status = 'passcode_mismatch';

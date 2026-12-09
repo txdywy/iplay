@@ -121,3 +121,30 @@ test('preference settings save only changed genres and reset to defaults', t => 
     assert.equal(store.has('iplay_preference_weights'), false);
     assert.equal(getPreferenceSettings().find(item => item.genre === '恐怖').score, -3);
 });
+
+test('an unrated title scores below a rated 7, and a handful of votes cannot buy a top rating', () => {
+    const summary = 'A sufficiently detailed summary.';
+    const unrated = calculateRecommendationScore({ summary, source: 'tmdb' });
+    const rated7 = calculateRecommendationScore({ rating: 7.0, votes: 2000, summary, source: 'tmdb' });
+    assert.ok(unrated.details.base < rated7.details.base);
+    const fewVotes = calculateRecommendationScore({ rating: 9.5, votes: 3, summary, source: 'tmdb' });
+    const manyVotes = calculateRecommendationScore({ rating: 9.5, votes: 3000, summary, source: 'tmdb' });
+    assert.ok(fewVotes.score < manyVotes.score);
+    assert.ok(!fewVotes.report.pros.some(reason => reason.includes('极高')));
+    assert.ok(fewVotes.report.cons.some(reason => reason.includes('评价人数少')));
+    assert.ok(manyVotes.report.pros.some(reason => reason.includes('极高 (9.5)')));
+});
+
+test('vote thresholds follow each source\'s scale', () => {
+    const summary = 'A sufficiently detailed summary.';
+    // A popular Chinese series: a few hundred TMDB votes, many on Douban.
+    const tmdb = calculateRecommendationScore({ rating: 8.2, votes: 400, summary, source: 'tmdb' });
+    assert.ok(!tmdb.report.cons.some(reason => reason.includes('冷门')), 'hundreds of TMDB votes are not niche');
+    const douban = calculateRecommendationScore({ rating: 8.2, votes: 400000, summary, source: 'douban' });
+    assert.ok(douban.report.pros.some(reason => reason === '现象级热度 (40万+人评价)'));
+    assert.ok(douban.report.pros.some(reason => reason.includes('口碑优良')));
+    const niche = calculateRecommendationScore({ rating: 7.5, votes: 12, summary, source: 'tmdb' });
+    assert.ok(niche.report.cons.some(reason => reason.includes('冷门')));
+    const wiki = calculateRecommendationScore({ rating: 7.5, votes: 500, hasWiki: true, summary, source: 'tmdb' });
+    assert.ok(wiki.report.pros.includes('有中文维基百科条目'));
+});

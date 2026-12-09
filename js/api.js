@@ -1,7 +1,8 @@
 /**
  * API 请求封装 - Cloudflare Worker 版本
  */
-import { RELEASE_VERSION } from './release.js?v=1.0.92';
+import { RELEASE_VERSION } from './release.js?v=1.0.93';
+import { rememberPasscodeProofs } from './quark.js?v=1.0.93';
 
 const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
     ? 'http://localhost:8787'
@@ -249,8 +250,10 @@ export const ResourceAPI = {
         // The Worker cache is scoped to its current provider credentials. Always
         // reach it so a browser cannot reuse results from a revoked session.
         const requestOptions = { ...options, cache: 'no-store' };
-        return fetchWithTimeout(`${API_BASE}${path}?q=${encodeURIComponent(query)}${identityParams}${refreshParam}&${RELEASE_PARAM}`,
+        const data = await fetchWithTimeout(`${API_BASE}${path}?q=${encodeURIComponent(query)}${identityParams}${refreshParam}&${RELEASE_PARAM}`,
             requestOptions, cacheOnly ? RESOURCE_CACHE_TIMEOUT_MS : RESOURCE_TIMEOUT_MS);
+        rememberPasscodeProofs(data);
+        return data;
     },
 
     // Quark shares from a public search index, verified on Quark itself.
@@ -260,11 +263,14 @@ export const ResourceAPI = {
             `&type=${encodeURIComponent(identity.mediaType)}`,
             `&year=${encodeURIComponent(identity.year || '')}`
         ].join('') : '';
-        return fetchWithTimeout(`${API_BASE}/api/resource/aggregate?q=${encodeURIComponent(query)}${identityParams}${refresh ? '&refresh=1' : resume ? '&resume=1' : ''}&${RELEASE_PARAM}`,
+        const data = await fetchWithTimeout(`${API_BASE}/api/resource/aggregate?q=${encodeURIComponent(query)}${identityParams}${refresh ? '&refresh=1' : resume ? '&resume=1' : ''}&${RELEASE_PARAM}`,
             { ...options, cache: 'no-store' }, RESOURCE_AGGREGATE_TIMEOUT_MS);
+        rememberPasscodeProofs(data);
+        return data;
     },
 
-    // `passcodes` ("id:code") are the codes the page listed; `content` also
+    // `passcodes` ("id:code", or "id:code:proof" when the Worker signed the
+    // code) are the codes the page listed; `content` also
     // reads each share's top level so an empty share can be told apart.
     async checkQuarkLinks(ids, options = {}, { passcodes = [], content = false } = {}) {
         if (passcodes.length) {

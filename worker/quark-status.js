@@ -2,6 +2,7 @@ import { isQuarkShareId, QUARK_CHECK_BATCH_SIZE } from '../js/quark.js';
 import { createDeadline, forEachWithConcurrency, jsonResponse } from './core.js';
 import { probeQuarkShare } from './quark-share.js';
 import { isValidQuarkPassword } from './resources.js';
+import { verifyPasscodeProof } from './passcode-proof.js';
 
 // Workers keep at most six connections open per request.
 const CHECK_CONCURRENCY = 6;
@@ -11,33 +12,34 @@ const CHECK_CONCURRENCY = 6;
 const CHECK_STEP_TIMEOUT_MS = 7000;
 const CHECK_BATCH_DEADLINE_MS = 15000;
 
-// `pwd=<id>:<code>` supplies the passcode a page listed for a share; it is
-// submitted once, only when Quark asks for one. `content=1` also reads the
-// share's top level, which tells an empty share from one with files.
-function parsePasscodes(entries) {
+// Each passcode entry is `<id>:<code>` for a code the page listed for a
+// share, optionally followed by `:<proof>`, the Worker's signature on that
+// code (see passcode-proof.js). It is submitted once, only when Quark asks
+// for one. `content=1` also reads the share's top level, which tells an
+// empty share from one with files.
+async function parsePasscodes(entries, env) {
     const codes = new Map();
     for (const entry of entries.slice(0, QUARK_CHECK_BATCH_SIZE)) {
-        const separator = String(entry).lastIndexOf(':');
-        const id = String(entry).slice(0, separator);
-        const code = String(entry).slice(separator + 1);
-        if (separator > 0 && isQuarkShareId(id) && isValidQuarkPassword(code)) codes.set(id, code);
+        const [id, code, proof, ...rest] = String(entry).split(':');
+        if (rest.length || !isQuarkShareId(id) || !isValidQuarkPassword(code ?? '')) continue;
+        codes.set(id, { code, listed: await verifyPasscodeProof(env, id, code, proof) });
     }
     return codes;
 }
 
-export async function handleQuarkStatus(ids, ctx, { passcodes = [], content = false, attempts } = {}) {
+export async function handleQuarkStatus(ids, ctx, { passcodes = [], content = false, attempts, env = {} } = {}) {
     if (ids.length === 0 || ids.length > QUARK_CHECK_BATCH_SIZE || !ids.every(isQuarkShareId)) {
         return jsonResponse({ error: 'Invalid Quark share IDs' }, 400);
     }
     const uniqueIds = [...new Set(ids)];
-    const codes = parsePasscodes(passcodes);
+    const codes = await parsePasscodes(passcodes, env);
     // Token, one passcode attempt and one listing per share at most.
     const budget = { remaining: uniqueIds.length * 3 };
     const results = new Map();
     const deadline = createDeadline(CHECK_BATCH_DEADLINE_MS);
     await forEachWithConcurrency(uniqueIds, CHECK_CONCURRENCY, async id => {
         results.set(id, await probeQuarkShare(id, ctx, {
-            passcode: codes.get(id) || '', listing: content, attempts, budget, timeoutMs: CHECK_STEP_TIMEOUT_MS, deadline
+            passcode: codes.get(id)?.code || '', listed: Boolean(codes.get(id)?.listed), listing: content, attempts, budget, timeoutMs: CHECK_STEP_TIMEOUT_MS, deadline
         }));
     });
     const status = id => results.get(id)?.status;

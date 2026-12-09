@@ -256,7 +256,8 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous, q
         && (checked.get(id).status === undefined || checked.get(id).contentPending));
     const check = async candidate => {
         const probe = passcode => probeQuarkShare(candidate.id, ctx, {
-            passcode, listing: true, attempts, budget, timeoutMs: QUARK_CHECK_TIMEOUT_MS, deadline, cache: false
+            // The index listed these codes; the Worker read them itself.
+            passcode, listed: true, listing: true, attempts, budget, timeoutMs: QUARK_CHECK_TIMEOUT_MS, deadline, cache: false
         });
         const previousCredential = checked.get(candidate.id)?.credential;
         if (previousCredential && previousCredential.password === candidate.alternate?.password) {

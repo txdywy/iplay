@@ -63,24 +63,29 @@ test('an empty TMDB search is cached for an hour, a hit for a day', async t => {
     assert.ok(puts.some(response => response.headers.get('cache-control') === 'public, max-age=86400'));
 });
 
-test('a WPZY cache coordination outage is a 503, not a 500', async t => {
+test('a WPZY cache coordination outage searches as a visitor instead of failing every provider', async t => {
     t.mock.method(console, 'error', () => {});
     t.mock.method(console, 'warn', () => {});
-    const { ctx } = mock(t, async url => {
+    const cookies = [];
+    const { ctx } = mock(t, async (url, init = {}) => {
         const host = new URL(String(url)).hostname;
+        cookies.push(new globalThis.Headers(init.headers).get('cookie'));
         if (host === 'by669.org') return Response.json({ data: [] });
         if (host === 'zuidouyin.com') return Response.json([]);
         return new Response(WPZY_EMPTY_SEARCH_HTML);
     });
-    for (const failure of [
+    for (const [index, failure] of [
         { getByName: () => ({ fetch: async () => new Response('down', { status: 500 }) }) },
         { getByName: () => ({ fetch: async () => { throw new Error('Durable Object reset'); } }) }
-    ]) {
-        const response = await worker.fetch(request('/api/resource?q=协调故障'), {
+    ].entries()) {
+        cookies.length = 0;
+        const response = await worker.fetch(request(`/api/resource?q=协调故障${index}`), {
             WPZY_COOKIE: 'bbs_token=fixture', WPZY_CACHE_SESSION: failure
         }, ctx);
-        assert.equal(response.status, 503);
-        assert.equal(response.headers.get('retry-after'), '60');
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('x-iplay-degraded'), 'wpzy-session');
+        assert.ok(cookies.length > 0, 'the other providers were still searched');
+        assert.ok(cookies.every(cookie => !cookie?.includes('fixture')), 'the member cookie is never sent');
     }
 });
 
