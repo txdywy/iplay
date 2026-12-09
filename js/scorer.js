@@ -154,47 +154,73 @@ function getRatingLabel(source) {
     return '评分';
 }
 
+// Each source has its own scale of vote counts: a Chinese series with a few
+// hundred TMDB votes may have tens of thousands on Douban. `prior` and
+// `weight` shrink a rating from few votes toward a typical one (a Bayesian
+// average); `popular` is the count that earns most of the heat score;
+// `phenomenal` and `niche` decide the labels.
+const SOURCE_CALIBRATION = {
+    tmdb: { prior: 6.5, weight: 40, popular: 5000, phenomenal: 10000, niche: 50 },
+    douban: { prior: 7.0, weight: 300, popular: 100000, phenomenal: 300000, niche: 3000 }
+};
+
+function formatVotes(votes) {
+    return votes >= 10000 ? `${Math.floor(votes / 10000)}万+人评价` : `${votes}人评价`;
+}
+
 export function calculateRecommendationScore(data = {}) {
     const { rating, votes, genres, hasWiki, source } = data;
     const preferenceWeights = getPreferenceWeights();
     const report = { pros: [], cons: [] };
     const ratingLabel = getRatingLabel(source);
+    const calibration = SOURCE_CALIBRATION[source] || SOURCE_CALIBRATION.tmdb;
     const numericRating = Number(rating);
-    const safeRating = Number.isFinite(numericRating) && numericRating > 0
+    const rawRating = Number.isFinite(numericRating) && numericRating > 0
         ? Math.min(10, numericRating)
         : 0;
     const numericVotes = Number(votes);
     const safeVotes = Number.isFinite(numericVotes) && numericVotes > 0 ? numericVotes : 0;
     const safeGenres = normalizeGenres(genres);
+    // A count of votes, when known, pulls a thinly rated title toward the
+    // prior; without one the rating is taken as given.
+    const safeRating = rawRating > 0 && safeVotes > 0
+        ? (safeVotes * rawRating + calibration.weight * calibration.prior) / (safeVotes + calibration.weight)
+        : rawRating;
+    const shown = rawRating.toFixed(1);
 
     let baseScore;
     if (safeRating >= 9.0) {
         baseScore = 55 + (safeRating - 9.0) * 5;
-        report.pros.push(`${ratingLabel}极高 (${safeRating.toFixed(1)})`);
+        report.pros.push(`${ratingLabel}极高 (${shown})`);
     } else if (safeRating >= 8.0) {
         baseScore = 45 + (safeRating - 8.0) * 10;
-        report.pros.push(`口碑优良 (${safeRating.toFixed(1)})`);
+        report.pros.push(`口碑优良 (${shown})`);
     } else if (safeRating >= 7.0) {
         baseScore = 28 + (safeRating - 7.0) * 17;
     } else if (safeRating > 0) {
         baseScore = safeRating * 4;
-        report.cons.push(`${ratingLabel}较低 (${safeRating.toFixed(1)})`);
+        report.cons.push(`${ratingLabel}较低 (${shown})`);
     } else {
-        baseScore = 30;
+        // No rating is not evidence of quality: score it as a typical,
+        // slightly below-average title, under any rated 7.
+        baseScore = calibration.prior * 4;
         report.cons.push('暂无有效评分参考');
+    }
+    if (rawRating > 0 && safeVotes > 0 && safeVotes < calibration.weight) {
+        report.cons.push(`评价人数少 (${formatVotes(safeVotes)})，评分仅供参考`);
     }
 
     let heatScore = 0;
     if (hasWiki) {
         heatScore += 5;
-        report.pros.push('具备一定国际知名度 (Wiki收录)');
+        report.pros.push('有中文维基百科条目');
     }
 
     if (safeVotes > 0) {
-        const voteScore = Math.min(15, Math.log10(safeVotes) * 2.8);
+        const voteScore = Math.min(15, Math.max(0, 12 * Math.log10(safeVotes) / Math.log10(calibration.popular)));
         heatScore += voteScore;
-        if (safeVotes > 100000) report.pros.push(`现象级爆款 (${Math.floor(safeVotes / 10000)}w+人评价)`);
-        else if (safeVotes < 5000) report.cons.push('受众较窄，稍显冷门');
+        if (safeVotes >= calibration.phenomenal) report.pros.push(`现象级热度 (${formatVotes(safeVotes)})`);
+        else if (safeVotes < calibration.niche) report.cons.push('评价人数很少，比较冷门');
     }
 
     let preferenceScore = 10;

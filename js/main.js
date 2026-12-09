@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.92';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.93';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,21 +6,21 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.92';
-import { copyQuarkShare, formatQuarkCopyText, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.92';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.92';
-import { RELEASE_VERSION } from './release.js?v=1.0.92';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.92';
+} from './scorer.js?v=1.0.93';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.93';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.93';
+import { RELEASE_VERSION } from './release.js?v=1.0.93';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.93';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.92';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.92';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.92';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.92';
+} from './match.js?v=1.0.93';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.93';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.93';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.93';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -506,6 +506,7 @@ function renderActorResults(personResult, query, searchId, searchOptions, { hist
 
     hideActorCandidatePicker();
     setText(els.actorTitle, person.name || query);
+    setPageTitle(person.name || query);
     setText(els.actorMeta, `已显示 ${credits.length} / ${actorResultState.totalResults} 部作品`);
 
     const profileUrl = toSafeImageUrl(person.profile);
@@ -643,10 +644,19 @@ function candidateMatchLabel(candidate) {
     return '候选结果';
 }
 
+const DEFAULT_PAGE_TITLE = 'iPlay · 沉浸式观影指南';
+
+// The tab, history and bookmarks name the title or person on screen.
+function setPageTitle(subject = '') {
+    const text = String(subject).trim().slice(0, 100);
+    document.title = text ? `${text} · iPlay` : DEFAULT_PAGE_TITLE;
+}
+
 function renderCandidatePicker(candidates, query, onSelect) {
     if (!els.candidatePicker || !els.candidateList) return;
     clearNode(els.candidateList);
     setText(els.candidatePickerQuery, query);
+    setPageTitle(`「${query}」的搜索结果`);
 
     const ranked = rankTmdbCandidates(candidates).filter(candidate => candidate?.id).slice(0, 6);
     setText(els.candidatePickerTitle, ranked.length > 1 ? '选择影视条目' : '确认影视条目');
@@ -1458,7 +1468,7 @@ function invalidResourceKey(item) {
     const key = resourceValidityKey(item);
     const id = quarkShareId(item.url);
     if (invalidLinks.has(key)) return key;
-    // Marks saved before 1.0.92 named the listing post as well.
+    // Marks saved before 1.0.93 named the listing post as well.
     const previousKey = id && JSON.stringify([id, item.sourceUrl || item.source || '', Boolean(item.password)]);
     if (previousKey && invalidLinks.has(previousKey)) return previousKey;
     return invalidLinks.has(id) ? id : null;
@@ -1619,7 +1629,7 @@ function runQuarkChecks(rows, signal, allowNewChecks) {
     }
     for (const batchRows of batches) {
         const ids = [...batchRows.keys()];
-        const passcodes = [...batchRows.values()].filter(row => row.password).map(row => `${row.id}:${row.password}`);
+        const passcodes = [...batchRows.values()].filter(row => row.password).map(row => quarkPasscodeEntry(row.id, row.password));
         // A few batches at once: each is its own Worker invocation with its
         // own request allowance, and Quark answers them in parallel.
         const lane = verification.nextLane++ % QUARK_CHECK_LANES;
@@ -2627,25 +2637,33 @@ stickyHeaderMedia.addEventListener('change', ({ matches }) => {
     if (willHideFocus) els.profilePanel.querySelector('summary')?.focus({ preventScroll: true });
 });
 
+// Douban's rating and vote count suit a Chinese audience better than TMDB's,
+// whose counts for Chinese series are tiny; use them once Douban answered.
+function renderViewModelScore(viewModel) {
+    const douban = Number(viewModel.doubanRating) > 0;
+    renderScore({
+        rating: douban ? viewModel.doubanRating : viewModel.rating,
+        votes: douban ? viewModel.doubanVotes || 0 : viewModel.votes,
+        genres: viewModel.genres,
+        hasWiki: viewModel.overviewSource === 'ZH.WIKIPEDIA',
+        summary: viewModel.summary,
+        source: douban ? 'douban' : 'tmdb'
+    }, douban ? '豆瓣' : 'TMDB');
+}
+
 function renderViewModel(viewModel, posterContext, { isUpdate = false } = {}) {
     if (!isUpdate && els.profilePanel) {
         mobileProfileOpen = false;
         els.profilePanel.open = stickyHeaderMedia.matches;
     }
     setText(els.title, viewModel.title);
+    setPageTitle(viewModel.title && viewModel.title !== '—' ? `《${viewModel.title}》` : '');
     setText(els.subTitle, viewModel.subtitle);
     renderGenres(viewModel.genres);
     renderSynopsis(viewModel.overviewSource, viewModel.summary);
     loadPoster(viewModel.posterUrl, viewModel.title, posterContext);
     renderTmdbProfile(viewModel);
-    renderScore({
-        rating: viewModel.rating,
-        votes: viewModel.votes,
-        genres: viewModel.genres,
-        hasWiki: viewModel.overviewSource === 'ZH.WIKIPEDIA',
-        summary: viewModel.summary,
-        source: 'tmdb'
-    }, 'TMDB');
+    renderViewModelScore(viewModel);
 }
 
 function focusResultHeading() {
@@ -2853,6 +2871,7 @@ function noMatchError(message) {
 function showSearchError(error, query, searchId, onRetry = null) {
     if (!isActiveSearch(searchId)) return;
     setAmbient(DEFAULT_AMBIENT);
+    setPageTitle();
     const message = getSearchErrorMessage(error);
     setText(els.errorMsg, message);
     setText(els.errorHint, getSearchErrorHint(error));
@@ -3473,6 +3492,7 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
             if (!isActiveSearch(searchId, loadId) || !doubanResult) return;
             if (doubanResult.imdbId && viewModel.detail?.imdbId && doubanResult.imdbId !== viewModel.detail.imdbId) return;
             viewModel.doubanRating = doubanResult.rating;
+            viewModel.doubanVotes = doubanResult.votes || 0;
             viewModel.doubanImdbId = doubanResult.imdbId || null;
             renderBackupDoubanRating(viewModel.doubanRating);
             // Douban genres (灾难, 战争, 悬疑 …) fill gaps in TMDB's genre list.
@@ -3480,15 +3500,8 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
             if (mergedGenres.length > viewModel.genres.length) {
                 viewModel.genres = mergedGenres;
                 renderGenres(viewModel.genres);
-                renderScore({
-                    rating: viewModel.rating,
-                    votes: viewModel.votes,
-                    genres: viewModel.genres,
-                    hasWiki: viewModel.overviewSource === 'ZH.WIKIPEDIA',
-                    summary: viewModel.summary,
-                    source: 'tmdb'
-                }, 'TMDB');
             }
+            renderViewModelScore(viewModel);
         }
     }).catch(error => { if (error?.name !== 'AbortError') console.debug('Douban enrichment skipped:', error); });
 
@@ -3501,14 +3514,7 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
             viewModel.summary = wikiResult.extract;
             viewModel.overviewSource = 'ZH.WIKIPEDIA';
             renderSynopsis(viewModel.overviewSource, viewModel.summary);
-            renderScore({
-                rating: viewModel.rating,
-                votes: viewModel.votes,
-                genres: viewModel.genres,
-                hasWiki: true,
-                summary: viewModel.summary,
-                source: 'tmdb'
-            }, 'TMDB');
+            renderViewModelScore(viewModel);
         }
         setEnrichmentStatus(els.wikiStatus, hasWiki ? '已补充中文 Wikipedia 简介'
             : viewModel.overviewSource === 'ZH.WIKIPEDIA' ? '本次未能更新，已保留已有中文 Wikipedia 简介' : '暂无中文 Wikipedia 补充');
@@ -3611,6 +3617,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
             const failedPosterUrls = viewModel.failedPosterUrls;
             const posterFallbackPending = viewModel.posterFallbackPending;
             const existingDoubanRating = viewModel.doubanRating;
+            const existingDoubanVotes = viewModel.doubanVotes;
             const existingDoubanImdbId = viewModel.doubanImdbId;
             const previousQueryKey = resourceQueryKey(selectedCandidate);
             const previousSynopsis = { summary: viewModel.summary, source: viewModel.overviewSource };
@@ -3630,9 +3637,11 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
             if (existingDoubanRating !== undefined) {
                 if (tmdbDetail.imdbId && existingDoubanImdbId && existingDoubanImdbId !== tmdbDetail.imdbId) {
                     delete viewModel.doubanRating;
+                    delete viewModel.doubanVotes;
                     delete viewModel.doubanImdbId;
                 } else {
                     viewModel.doubanRating = existingDoubanRating;
+                    viewModel.doubanVotes = existingDoubanVotes;
                     viewModel.doubanImdbId = existingDoubanImdbId || null;
                 }
             }
@@ -3649,6 +3658,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
                 }
             } else {
                 delete viewModel.doubanRating;
+                delete viewModel.doubanVotes;
                 delete viewModel.doubanImdbId;
             }
             renderBackupDoubanRating(viewModel.doubanRating);
@@ -3676,6 +3686,12 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
                 const seasonMissing = Boolean(requestedSeason) && error?.status === 404;
                 setSearchStatus(deferEnrichments ? '该链接的详情尚未确认，请重试或重新搜索' : `已找到“${viewModel.title}”，基础信息已加载`);
                 const entryMissing = !seasonMissing && error?.status === 404;
+                if (deferEnrichments) {
+                    // The title came from the link itself; until TMDB confirms
+                    // the entry, it must not stand as the page heading.
+                    setText(els.title, entryMissing ? '条目不存在' : '作品尚未确认');
+                    setPageTitle();
+                }
                 const reload = options => loadCandidateDetails(selectedCandidate, query, searchId, searchOptions, { isRetry: true, historyMode: 'none', ...options });
                 showDataNotice({
                     // Only a 404 means the season or entry is missing; timeouts and
@@ -4189,6 +4205,7 @@ if (els.actorLoadMore) {
 }
 
 function resetInitialView() {
+    setPageTitle();
     document.body.classList.remove('has-content');
     setAmbient(DEFAULT_AMBIENT);
     activeDetailState = null;
@@ -4228,7 +4245,7 @@ document.querySelectorAll('[data-share-current]').forEach(button => {
 async function restoreUrlState() {
     stampCurrentHistoryEntry();
     const params = new URL(window.location.href).searchParams;
-    const actor = params.get('actor')?.trim();
+    const actor = params.get('actor')?.trim().slice(0, 100);
     if (actor) {
         els.input.value = actor;
         const personId = params.get('person')?.trim() || '';
@@ -4256,7 +4273,7 @@ async function restoreUrlState() {
     if (params.has('id')) {
         const mediaType = params.get('type')?.trim().toLowerCase() ?? null;
         const seasonText = params.get('season')?.trim() ?? null;
-        const title = params.get('title')?.trim() || `TMDB ${idText}`;
+        const title = params.get('title')?.trim().slice(0, 100) || `TMDB ${idText}`;
         els.input.value = title;
         const { searchId, searchOptions } = beginSearchSession(title);
         try {

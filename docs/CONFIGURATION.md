@@ -30,6 +30,7 @@ The Cloudflare Worker requires the following secrets (environment variables) to 
 | `TELEGRAM_ALLOWED_USERS` | Optional | — | Comma-separated Telegram user IDs allowed to use the bot. Empty means public, rate-limited per user. |
 | `TELEGRAM_SETUP_SECRET` | Required for setup | — | Independent bearer secret (at least 16 characters, different from the bot token) for registering the Telegram webhook. |
 | `TELEGRAM_WEBHOOK_SECRET` | Optional | Derived from the token | Overrides the webhook secret Telegram must send. Re-run `/telegram/setup` after changing it. |
+| `QUARK_PASSCODE_PROOF_KEY` | Optional | Derived from the TMDB credential | Key for signing the Quark passcodes the Worker lists (`passwordProof`). Signed passcodes are checked from their own allowance, so made-up codes cannot lock them out. Without it the key is derived from `TMDB_ACCESS_TOKEN` or `TMDB_API_KEY`; set it (16+ characters) to keep proofs valid across TMDB credential changes. |
 
 ### Setting Secrets via Wrangler CLI
 

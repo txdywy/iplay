@@ -23,6 +23,7 @@ import {
     handlePosterSearch
 } from './poster.js';
 import { handleQuarkStatus } from './quark-status.js';
+import { withPasscodeProofs } from './passcode-proof.js';
 import { handleAggregateSearch } from './aggregate.js';
 import {
     handleResourceSearch
@@ -204,12 +205,12 @@ export default {
                 // Old cached frontend builds can still check IDs over GET.
                 // Never submit a credential supplied on a request URL.
                 return withCors(await handleQuarkStatus(ids, ctx, {
-                    passcodes, attempts: env.QUARK_PASSCODE_ATTEMPTS, content
+                    passcodes, attempts: env.QUARK_PASSCODE_ATTEMPTS, content, env
                 }), request, env);
             }
 
             if (path === "/api/resource/aggregate") {
-                return withCors(await handleAggregateSearch(
+                return withCors(await withPasscodeProofs(await handleAggregateSearch(
                     url.searchParams.get("q"),
                     env,
                     ctx,
@@ -220,12 +221,12 @@ export default {
                         mediaType: url.searchParams.get("type"),
                         year: url.searchParams.get("year")
                     }
-                ), request, env);
+                ), env), request, env);
             }
 
             if (path === "/api/resource" || path === "/api/resource/cache") {
                 const cacheOnly = path === "/api/resource/cache";
-                return withCors(await handleResourceSearch(
+                return withCors(await withPasscodeProofs(await handleResourceSearch(
                     url.searchParams.get("q"),
                     env,
                     ctx,
@@ -236,7 +237,7 @@ export default {
                         mediaType: url.searchParams.get("type"),
                         year: url.searchParams.get("year")
                     }
-                ), request, env);
+                ), env), request, env);
             }
 
             if (path === "/api/poster") {
