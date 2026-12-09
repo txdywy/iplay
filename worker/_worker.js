@@ -289,7 +289,7 @@ async function refreshScheduledData(env, ctx) {
     const titles = getScheduledRefreshTitles(env);
     if (titles.length === 0) return;
 
-    await forEachWithConcurrency(titles, SCHEDULED_REFRESH_CONCURRENCY, title => refreshTitleData(title, env, ctx));
+    await forEachWithConcurrency(titles, SCHEDULED_REFRESH_CONCURRENCY, title => refreshTitleData(title, env, ctx), 'scheduled_refresh_failed');
 }
 
 function getScheduledRefreshTitles(env) {

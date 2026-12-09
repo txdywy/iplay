@@ -36,7 +36,6 @@
   /* Lightness is fixed per use; hue and chroma come from the poster. */
   --ambient-text: oklch(80% calc(var(--ambient-c) * 0.85) var(--ambient-h));
   --ambient-glow: oklch(55% var(--ambient-c) var(--ambient-h));
-  transition: --ambient-h 1.4s var(--ease-out, ease), --ambient-c 1.4s var(--ease-out, ease);
   /* Layout grid. Card padding, card gap and poster width determine every
      column, so hero content lines up with the card text below it. */
   --space: 0.5rem;
@@ -93,22 +92,27 @@ body::after {
   pointer-events: none;
 }
 
+/* Only the stage light crossfades to a new work's colour. A transition on
+   :root re-styled every element that inherits the ambient variables on
+   every frame for 1.4 s; everything else switches at once. */
 body::before {
+  transition: --ambient-h 1.4s var(--ease-out, ease), --ambient-c 1.4s var(--ease-out, ease);
   background:
     radial-gradient(60rem 40rem at 12% -10%, oklch(45% var(--ambient-c) var(--ambient-h) / 0.3), transparent 65%),
     radial-gradient(50rem 36rem at 95% 8%, oklch(42% var(--ambient-c) calc(var(--ambient-h) - 25) / 0.2), transparent 60%),
     radial-gradient(70rem 50rem at 50% 120%, oklch(30% 0.06 60 / 0.35), transparent 70%);
 }
 
+/* Plain alpha instead of mix-blend-mode: a full-viewport blended layer is
+   recomposited with everything under it on every scrolled frame. */
 body::after {
-  opacity: 0.07;
-  mix-blend-mode: overlay;
+  opacity: 0.035;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
 }
 
 ::selection { background: oklch(70% var(--ambient-c) var(--ambient-h) / 0.38); color: var(--color-cinema-100); }
 
-@media (prefers-reduced-motion: reduce) { :root { transition: none; } }
+@media (prefers-reduced-motion: reduce) { body::before { transition: none; } }
 
 /* Editorial eyebrows over section headings, in the work's colour. The
    alternative text keeps them out of the accessible name. */
@@ -180,7 +184,8 @@ button:not(:disabled) { cursor: pointer; }
   background: var(--glass);
   color: var(--color-cinema-100);
   box-shadow: var(--glass-highlight);
-  backdrop-filter: blur(12px) saturate(140%);
+  /* No backdrop blur on buttons: dozens of nested blurs (each row's copy
+     button inside a blurred card) made desktop scrolling drop frames. */
   transition: background-color 180ms var(--ease-out), border-color 180ms var(--ease-out), color 180ms var(--ease-out), transform 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
 }
 
@@ -341,7 +346,6 @@ body:not(.has-content) .search-stage {
   border: 1px solid var(--glass-line-strong);
   border-radius: 999px;
   background: var(--glass);
-  backdrop-filter: blur(12px);
   color: var(--color-cinema-300);
   font-size: 0.75rem;
   font-weight: 600;
@@ -438,7 +442,6 @@ body:not(.has-content) .search-stage {
   border: 1px solid var(--glass-line-strong);
   border-radius: 999px;
   background: var(--glass);
-  backdrop-filter: blur(12px);
   font-size: 0.8125rem;
   transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out), transform 160ms var(--ease-out);
 }
@@ -466,6 +469,10 @@ body.has-content .quick-searches {
 body.has-content .quick-searches > * { flex-shrink: 0; }
 
 #mainContent { flex: 1; padding-bottom: 4rem; }
+/* While a search loads and once results show, the page is at least a screen
+   tall, so the footer is already below the fold and does not jump when the
+   loading state is replaced by results (a layout shift of about 0.1). */
+body.has-content #mainContent, #mainContent:has(#loadingState:not(.hidden)) { min-height: 100dvh; }
 /* Room under the last row and the footer for the floating search button. */
 body.has-content .site-footer { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 #mainContent:focus { outline: none; }
@@ -639,7 +646,6 @@ body.has-content .site-footer { padding-bottom: calc(4.5rem + env(safe-area-inse
   border: 1px solid var(--glass-line-strong);
   border-radius: 999px;
   background: var(--glass);
-  backdrop-filter: blur(10px);
   color: var(--color-cinema-300);
   font-size: 0.75rem;
   font-weight: 600;
@@ -665,7 +671,6 @@ body.has-content .site-footer { padding-bottom: calc(4.5rem + env(safe-area-inse
     border: 1px solid var(--glass-line-strong);
     border-radius: 999px;
     background: var(--glass);
-    backdrop-filter: blur(12px);
   }
 }
 

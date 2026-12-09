@@ -63,20 +63,24 @@ export async function verifyPasscodeProof(env, id, code, proof) {
 }
 
 // Adds `passwordProof` beside every Quark link's `password` in a JSON payload.
-async function attachProofs(value, key, depth = 0) {
+// The same share and code repeat across the combined list and every page
+// snapshot, so each pair is signed once per payload.
+async function attachProofs(value, key, depth = 0, signatures = new Map()) {
     if (depth > MAX_WALK_DEPTH || value === null || typeof value !== 'object') return;
     if (Array.isArray(value)) {
-        for (const item of value) await attachProofs(item, key, depth + 1);
+        for (const item of value) await attachProofs(item, key, depth + 1, signatures);
         return;
     }
     if (typeof value.url === 'string' && typeof value.password === 'string') {
         const id = quarkShareId(value.url);
         if (id && isQuarkShareId(id) && isValidQuarkPassword(value.password)) {
-            value.passwordProof = await sign(key, id, value.password);
+            const pair = `${id}:${value.password}`;
+            if (!signatures.has(pair)) signatures.set(pair, sign(key, id, value.password));
+            value.passwordProof = await signatures.get(pair);
         }
     }
     for (const [name, child] of Object.entries(value)) {
-        if (name !== 'passwordProof' && child && typeof child === 'object') await attachProofs(child, key, depth + 1);
+        if (name !== 'passwordProof' && child && typeof child === 'object') await attachProofs(child, key, depth + 1, signatures);
     }
 }
 

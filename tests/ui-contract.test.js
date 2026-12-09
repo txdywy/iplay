@@ -63,7 +63,7 @@ test('result enrichment keeps the critical path independent from resource scanni
     assert.match(mainJs, /new AbortController\(\)/);
     assert.match(mainJs, /资源扫描部分完成/);
     assert.match(mainJs, /海报加载失败，正在查找备用海报/);
-    assert.match(mainJs, /TmdbAPI\.searchPerson\(query, options\)/);
+    assert.match(mainJs, /TmdbAPI\.searchPerson\(query, searchOptions\)/);
     assert.match(mainJs, /dataset\.actorName = name/);
     assert.match(mainJs, /addEventListener\('popstate'/);
     assert.match(mainJs, /mediaType: mediaType \|\| undefined/);

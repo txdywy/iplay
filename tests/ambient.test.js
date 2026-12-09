@@ -50,8 +50,10 @@ test('ambient colours support reduced motion and decorative heading labels', asy
         readFile('css/input.css', 'utf8'), readFile('index.html', 'utf8')
     ]);
     assert.match(css, /@property --ambient-h \{ syntax: "<number>"; inherits: true; initial-value: 55; \}/);
-    assert.match(css, /transition: --ambient-h 1\.4s/);
-    assert.match(css, /prefers-reduced-motion: reduce\) \{ :root \{ transition: none; \} \}/);
+    // The crossfade runs on the stage light alone, not on every inheriting element.
+    assert.match(css, /body::before \{\n {2}transition: --ambient-h 1\.4s/);
+    assert.doesNotMatch(css, /:root \{[^}]*transition: --ambient/);
+    assert.match(css, /prefers-reduced-motion: reduce\) \{ body::before \{ transition: none; \} \}/);
     assert.match(css, /content: attr\(data-eyebrow\) \/ "";/);
     for (const eyebrow of ['SYNOPSIS', 'CAST &amp; DETAILS', 'WHERE TO WATCH', 'FOR YOU']) {
         assert.ok(html.includes(`data-eyebrow="${eyebrow}"`), eyebrow);
