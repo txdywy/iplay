@@ -141,7 +141,9 @@ export function savePreferenceWeights(scores) {
 
 export function resetPreferenceWeights() {
     try {
-        getPreferenceStorage()?.removeItem(PREFERENCE_STORAGE_KEY);
+        const storage = getPreferenceStorage();
+        if (!storage) return false;
+        storage.removeItem(PREFERENCE_STORAGE_KEY);
         return true;
     } catch {
         return false;
@@ -199,7 +201,7 @@ export function calculateRecommendationScore(data = {}) {
         baseScore = 28 + (safeRating - 7.0) * 17;
     } else if (safeRating > 0) {
         baseScore = safeRating * 4;
-        report.cons.push(`${ratingLabel}较低 (${shown})`);
+        if (rawRating < 7) report.cons.push(`${ratingLabel}较低 (${shown})`);
     } else {
         // No rating is not evidence of quality: score it as a typical,
         // slightly below-average title, under any rated 7.

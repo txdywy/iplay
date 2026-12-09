@@ -130,6 +130,7 @@ test('an unrated title scores below a rated 7, and a handful of votes cannot buy
     const fewVotes = calculateRecommendationScore({ rating: 9.5, votes: 3, summary, source: 'tmdb' });
     const manyVotes = calculateRecommendationScore({ rating: 9.5, votes: 3000, summary, source: 'tmdb' });
     assert.ok(fewVotes.score < manyVotes.score);
+    assert.ok(!fewVotes.report.cons.some(reason => reason.includes('评分较低')));
     assert.ok(!fewVotes.report.pros.some(reason => reason.includes('极高')));
     assert.ok(fewVotes.report.cons.some(reason => reason.includes('评价人数少')));
     assert.ok(manyVotes.report.pros.some(reason => reason.includes('极高 (9.5)')));

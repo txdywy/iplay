@@ -79,7 +79,9 @@ test('TMDB details confirm requested seasons and reject absent or invalid season
     assert.equal(existing.status, 200);
     const absent = await worker.fetch(request('/api/tmdb/detail?id=42&type=tv&season=99'), { TMDB_API_KEY: 'test' }, ctx);
     assert.equal(absent.status, 404);
-    assert.match((await absent.json()).error, /第 99 季/);
+    const absentBody = await absent.json();
+    assert.match(absentBody.error, /第 99 季/);
+    assert.equal(absentBody.code, 'season_not_found');
     const invalid = await worker.fetch(request('/api/tmdb/detail?id=42&type=tv&season=100'), { TMDB_API_KEY: 'test' }, ctx);
     assert.equal(invalid.status, 400);
 });

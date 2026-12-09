@@ -154,8 +154,9 @@ export async function probeQuarkShare(id, ctx, options = {}) {
 
 async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, listing = false, budget = null, attempts, timeoutMs = CHECK_TIMEOUT_MS, deadline = null, cache = true } = {}) {
     const extended = Boolean(passcode) || listing;
+    const passwordHash = await passcodeKey(passcode);
     const cacheKey = extended
-        ? new Request(`https://quark-share-verify-v2-cache.local/${id}?pw=${await passcodeKey(passcode)}&list=${listing ? 1 : 0}`)
+        ? new Request(`https://quark-share-verify-v2-cache.local/${id}?pw=${passwordHash}&list=${listing ? 1 : 0}`)
         : new Request('https://quark-share-status-v2-cache.local/' + id);
     // The time a step may take, or null once the deadline has passed.
     const stepTimeout = () => (deadline ? (isDeadlineExpired(deadline) ? null : remainingDeadlineMs(deadline, timeoutMs)) : timeoutMs);
@@ -174,7 +175,7 @@ async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, lis
             const reserveTimeout = stepTimeout();
             if (reserveTimeout === null) return { status: undefined, failure: 'deadline' };
             if (budget?.remaining === 0) return { status: undefined, failure: 'budget' };
-            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout, await passcodeKey(passcode), { listed });
+            const reservation = await reserveQuarkAttempt(attempts, id, reserveTimeout, passwordHash, { listed });
             if (reservation?.known === 'refused') {
                 // Quark refused this very passcode within the hour.
                 status = 'passcode_mismatch';

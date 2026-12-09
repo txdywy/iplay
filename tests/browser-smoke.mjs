@@ -434,8 +434,9 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                             seasons: [{ seasonNumber: 2, name: '信号２', episodeCount: 8 }] }
                         : { ...candidate('The Second Signal', id), year: '2020' });
                 }
+                if (id === 990099) return json({ error: 'TMDB entry missing' }, 404);
                 if (url.searchParams.get('season') === '99') {
-                    return json({ error: '未找到第 99 季，该剧目前有 10 季。' }, 404);
+                    return json({ error: '未找到第 99 季，该剧目前有 10 季。', code: 'season_not_found' }, 404);
                 }
                 const titles = {
                     100: 'Test Movie',
@@ -995,6 +996,7 @@ async function runDesktopSearchPopupFlow() {
     await evaluate("document.querySelector('#searchInput').value = 'Ambiguous Actor'");
     await press('Enter', 13, '\r');
     await waitFor("document.querySelector('#actorCandidatePicker:not(.hidden)') && document.activeElement.id === 'actorCandidatePickerTitle'");
+    assert.equal(await evaluate('document.title'), '「Ambiguous Actor」的演员搜索结果 · iPlay');
     assert.equal(await evaluate(visible), false, 'keyboard submission must uncover the candidate picker');
 
     await evaluate("window.__smoke.holdActorCandidates = true; document.querySelector('#searchInput').focus()");
@@ -1920,6 +1922,7 @@ async function runResourceCacheAndQuarkStatusFlow() {
     // the new order is applied once it leaves.
     await new Promise(resolve => setTimeout(resolve, 900));
     assert.equal(await evaluate('document.activeElement === ' + copy), true, 'a background re-rank keeps the focused control');
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     await evaluate('document.activeElement.blur()');
     await waitFor("document.querySelector('#quarkUrlList [data-link-url]')?.dataset.linkUrl === 'https://pan.quark.cn/s/protected'");
     assert.equal(await evaluate("document.querySelectorAll('#resourcesSection .link-tag-new').length"), 3);
@@ -2074,6 +2077,10 @@ async function runSeasonAliasFlow() {
 }
 
 async function runMissingSeasonFlow() {
+    await command('Page.navigate', { url: `${baseUrl}?id=990099&type=tv&season=2&title=Missing` });
+    await waitFor("document.querySelector('#dataNotice[role=alert]')?.textContent.includes('条目不存在')");
+    assert.equal(await evaluate("document.querySelector('#dataNotice button')"), null);
+    assert.equal(await evaluate('window.__smoke.resourceCalls'), 0);
     await command('Page.navigate', { url: baseUrl });
     await waitFor("history.state?.kind === 'home'");
     await evaluate("localStorage.setItem('iplay_favorites', JSON.stringify([{ id: 118, mediaType: 'tv', title: 'Friends', year: '2024' }]))");

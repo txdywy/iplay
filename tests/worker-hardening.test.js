@@ -75,11 +75,14 @@ test('a WPZY cache coordination outage searches as a visitor instead of failing 
         return new Response(WPZY_EMPTY_SEARCH_HTML);
     });
     for (const [index, failure] of [
+        undefined,
+        { getByName: () => { throw new Error('Coordinator unavailable'); } },
         { getByName: () => ({ fetch: async () => new Response('down', { status: 500 }) }) },
         { getByName: () => ({ fetch: async () => { throw new Error('Durable Object reset'); } }) }
     ].entries()) {
         cookies.length = 0;
         const response = await worker.fetch(request(`/api/resource?q=协调故障${index}`), {
+            ENVIRONMENT: 'production', RESOURCE_RATE_LIMITER: { limit: async () => ({ success: true }) },
             WPZY_COOKIE: 'bbs_token=fixture', WPZY_CACHE_SESSION: failure
         }, ctx);
         assert.equal(response.status, 200);
