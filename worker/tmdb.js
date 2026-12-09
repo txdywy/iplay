@@ -1463,7 +1463,7 @@ export async function handleTmdbDetail(id, type, requestedSeason, env, ctx) {
             const message = availableSeasons
                 ? `未找到第 ${season} 季，该剧目前有 ${availableSeasons} 季。`
                 : `未找到第 ${season} 季，该剧目前没有已公布的季度资料。`;
-            return jsonResponse({ error: message }, 404);
+            return jsonResponse({ error: message, code: "season_not_found" }, 404);
         }
         return jsonResponse(detail, 200, TMDB_BROWSER_CACHE_HEADERS);
     } catch (error) {

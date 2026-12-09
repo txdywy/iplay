@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.93';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.94';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,21 +6,21 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.93';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.93';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.93';
-import { RELEASE_VERSION } from './release.js?v=1.0.93';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.93';
+} from './scorer.js?v=1.0.94';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.94';
+import { formatRating, toFiniteNumber } from './format.js?v=1.0.94';
+import { RELEASE_VERSION } from './release.js?v=1.0.94';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.94';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.93';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.93';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.93';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.93';
+} from './match.js?v=1.0.94';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.94';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.94';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.94';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -577,6 +577,7 @@ function renderActorCandidatePicker(candidates, query, searchId, searchOptions) 
     });
     els.actorCandidateList.appendChild(fragment);
     els.actorCandidatePicker.classList.toggle('hidden', ranked.length === 0);
+    if (ranked.length) setPageTitle(`「${query}」的演员搜索结果`);
     return ranked.length > 0;
 }
 
@@ -2842,6 +2843,7 @@ function hasVisibleSearchContent() {
 }
 
 function showEmptySearchError() {
+    setPageTitle();
     setAmbient(DEFAULT_AMBIENT);
     setText(els.errorMsg, '请输入电影、剧集或演员名称');
     setText(els.errorHint, '输入片名后按 Enter 或点击搜索。');
@@ -3683,13 +3685,13 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
         .catch(error => {
             if (error?.name === 'AbortError') throw error;
             if (isActiveSearch(searchId, loadId)) {
-                const seasonMissing = Boolean(requestedSeason) && error?.status === 404;
+                const seasonMissing = Boolean(requestedSeason) && error?.status === 404 && error.code === 'season_not_found';
                 setSearchStatus(deferEnrichments ? '该链接的详情尚未确认，请重试或重新搜索' : `已找到“${viewModel.title}”，基础信息已加载`);
                 const entryMissing = !seasonMissing && error?.status === 404;
                 if (deferEnrichments) {
                     // The title came from the link itself; until TMDB confirms
                     // the entry, it must not stand as the page heading.
-                    setText(els.title, entryMissing ? '条目不存在' : '作品尚未确认');
+                    setText(els.title, seasonMissing ? '所选季度不存在' : entryMissing ? '条目不存在' : '作品尚未确认');
                     setPageTitle();
                 }
                 const reload = options => loadCandidateDetails(selectedCandidate, query, searchId, searchOptions, { isRetry: true, historyMode: 'none', ...options });

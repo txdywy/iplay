@@ -1,8 +1,8 @@
 /**
  * API 请求封装 - Cloudflare Worker 版本
  */
-import { RELEASE_VERSION } from './release.js?v=1.0.93';
-import { rememberPasscodeProofs } from './quark.js?v=1.0.93';
+import { RELEASE_VERSION } from './release.js?v=1.0.94';
+import { rememberPasscodeProofs } from './quark.js?v=1.0.94';
 
 const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
     ? 'http://localhost:8787'
@@ -142,6 +142,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_M
         if (!response.ok) {
             const error = new Error(data && data.error ? data.error : `HTTP error! status: ${response.status}`);
             error.status = response.status;
+            if (typeof data?.code === 'string') error.code = data.code;
             throw error;
         }
         return data;

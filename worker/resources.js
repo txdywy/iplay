@@ -1096,13 +1096,11 @@ export async function handleResourceSearch(rawQuery, env, ctx, { refresh = false
 
     let sessionState = wpzySession.cookie && env.WPZY_CACHE_SESSION
         ? getWpzyCacheSession(env.WPZY_CACHE_SESSION, wpzySession.cacheScope, deadline) : null;
-    if (wpzySession.cookie && env.ENVIRONMENT === "production" && !sessionState) {
-        return jsonResponse({ error: "WPZY cache coordination unavailable" }, 503);
-    }
     let generation = 0;
     let degraded = false;
-    if (sessionState) {
+    if (sessionState || (wpzySession.cookie && env.ENVIRONMENT === "production")) {
         try {
+            if (!sessionState) throw createHttpError("WPZY cache coordination unavailable", 503);
             generation = await sessionState();
         } catch (error) {
             if (error?.status !== 503) throw error;

@@ -65,11 +65,12 @@ export class WpzyCacheSession {
 }
 
 export function getWpzyCacheSession(binding, fingerprint, deadline = null) {
-    const stub = binding.getByName(fingerprint);
+    let stub;
     // A coordination outage is a temporary 503 for the visitor, not a 500.
     return async (generation, revoked) => {
         let response;
         try {
+            stub ??= binding.getByName(fingerprint);
             const signal = globalThis.AbortSignal.timeout(remainingDeadlineMs(deadline, 1500));
             response = await stub.fetch('https://wpzy-cache.internal/', generation === undefined ? { signal } : {
                 method: 'POST', signal,

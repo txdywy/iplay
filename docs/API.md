@@ -229,7 +229,7 @@ GET /api/tmdb/detail?id={id}&type={type}&season={season}
 |------|------|------|------|
 | `id` | number | 是 | TMDB 媒体 ID |
 | `type` | string | 否 | 指定类型：`movie` 或 `tv`；指定后不会跨类型回退（两种 ID 属于不同命名空间）；未指定时才尝试两种类型 |
-| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。季号不存在时返回 `404`，参数无效或用于电影时返回 `400` |
+| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。作品存在但季号不存在时返回 `404` 和 `code: "season_not_found"`，参数无效或用于电影时返回 `400` |
 
 **Example Request：**
 
