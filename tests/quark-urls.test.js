@@ -365,3 +365,41 @@ test('password conflicts beyond a page cap reconcile with shares retained on ano
         });
     }
 });
+
+test('a br tag followed by a source newline is one line break, so the next-line passcode still pairs', async t => {
+    assert.deepEqual(await searchQuarkPages(t, [
+        '<p>链接：<a href="https://pan.quark.cn/s/abcdef123456">https://pan.quark.cn/s/abcdef123456</a><br />\n提取码：ab12</p>',
+        // Flarum contentHtml inside JSON keeps the newline escaped.
+        '{"contentHtml":"<p>链接：<a href=\\"https://pan.quark.cn/s/json123456\\">https://pan.quark.cn/s/json123456</a> <br>\\n提取码：cd34</p>"}',
+        '<p>链接：https://pan.quark.cn/s/crlf123456<br>\r\n提取码：ef56</p>',
+        // Two line breaks are still a blank line between unrelated blocks.
+        '<p>链接：https://pan.quark.cn/s/blank123456<br /><br />提取码：gh78</p>',
+        '<p>链接：https://pan.quark.cn/s/blanknl12345<br />\n<br />\n提取码：ij90</p>'
+    ]), [
+        { url: 'https://pan.quark.cn/s/abcdef123456', password: 'ab12' },
+        { url: 'https://pan.quark.cn/s/json123456', password: 'cd34' },
+        { url: 'https://pan.quark.cn/s/crlf123456', password: 'ef56' },
+        { url: 'https://pan.quark.cn/s/blank123456' },
+        { url: 'https://pan.quark.cn/s/blanknl12345' }
+    ]);
+});
+
+test('a passcode label glued to a Quark link ends the link instead of dropping the share or its passcode', async t => {
+    assert.deepEqual(await searchQuarkPages(t, [
+        '<p>https://pan.quark.cn/s/glued123456提取码：ab12</p>',
+        '<p>链接：https://pan.quark.cn/s/gluedpw12345密码：cd34</p>',
+        '<p><a href="https://pan.quark.cn/s/anchor123456">https://pan.quark.cn/s/anchor123456</a>提取码：ef56</p>',
+        // Flarum autolinks the label into the anchor; the href stays encoded.
+        '<p><a href="https://pan.quark.cn/s/abc123def456%E6%8F%90%E5%8F%96%E7%A0%81">https://pan.quark.cn/s/abc123def456提取码</a>：gh78</p>',
+        // A glued foreign code stays with its own link.
+        '<p>夸克：https://pan.quark.cn/s/quarkpublic1 百度：https://pan.baidu.com/s/xyz提取码：6868</p>',
+        // An unzip code glued to a link still drops the malformed share.
+        '<p>https://pan.quark.cn/s/unzip123456解压密码：1234</p>'
+    ]), [
+        { url: 'https://pan.quark.cn/s/glued123456', password: 'ab12' },
+        { url: 'https://pan.quark.cn/s/gluedpw12345', password: 'cd34' },
+        { url: 'https://pan.quark.cn/s/anchor123456', password: 'ef56' },
+        { url: 'https://pan.quark.cn/s/abc123def456', password: 'gh78' },
+        { url: 'https://pan.quark.cn/s/quarkpublic1' }
+    ]);
+});

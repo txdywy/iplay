@@ -107,7 +107,7 @@ Successful responses use `poster-v7-cache.local` with a 24-hour TTL. Explicit re
 | **Douban Handler** | `worker/douban.js` | Search (`/api/douban/search`) via `movie.douban.com/j/subject_suggest`, and detail (`/api/douban/detail`) via HTML scraping with `HTMLRewriter`. Caches for 24h. |
 | **Poster Handler** | `worker/poster.js` | TMDB-only poster lookup by selected ID/type or legacy title/year; explicit refresh and 24-hour success caching. |
 | **Wiki Handler** | `worker/wiki.js` | Chinese Wikipedia summary fetch (`/api/wiki/zh`) via REST API. Caches for 24h. |
-| **Resource Handler** | `worker/resources.js` | Searches By669, WPZY and 醉都音 in parallel, fetches up to 12 forum detail pages across sources and deduplicates up to 100 Quark links. 醉都音 returns public post content with its search results, so its posts take no detail-page slot; a heading-only match contributes just that work's section of a collection post. Complete results are cached for 12h. |
+| **Resource Handler** | `worker/resources.js` | Searches By669, WPZY and 醉都音 in parallel, fetches up to 12 forum detail pages across sources and deduplicates up to 100 Quark links. A By669 thread without replies reuses the first post returned with the search and needs no detail request, though it still counts toward the 12. The By669 pages the selection always keeps start once By669, 醉都音 and the channels have answered, without waiting for WPZY. 醉都音 returns public post content with its search results, so its posts take no detail-page slot; a heading-only match contributes just that work's section of a collection post. Complete results are cached for 12h. |
 
 ---
 
