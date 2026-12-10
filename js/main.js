@@ -8,7 +8,7 @@ import {
     savePreferenceWeights
 } from './scorer.js?v=1.0.95';
 import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.95';
-import { formatRating, toFiniteNumber } from './format.js?v=1.0.95';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.95';
 import { RELEASE_VERSION } from './release.js?v=1.0.95';
 import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.95';
 import {
@@ -783,14 +783,6 @@ const ICON_PATHS = Object.freeze({
     unavailable: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM5 5l14 14',
     star: 'm12 3 2.78 5.64 6.22.9-4.5 4.39 1.06 6.2L12 17.2l-5.56 2.93 1.06-6.2L3 9.54l6.22-.9L12 3Z'
 });
-const RESOURCE_OBSERVER_ROOT_MARGIN = '320px 0px';
-const RESOURCE_IDLE_TIMEOUT_MS = 1400;
-const RESOURCE_TIMER_FALLBACK_MS = 1200;
-// Most visitors come for the links: scan soon after the details are on screen
-// even if the lists have not been scrolled into view.
-// The scan takes seconds and its requests are small: start it soon after the
-// details paint rather than leave the slowest part of the page idle.
-const RESOURCE_AUTO_START_MS = 800;
 const POSTER_PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='600' viewBox='0 0 400 600'%3E%3Crect width='400' height='600' fill='%23141417'/%3E%3Ctext x='50%25' y='50%25' fill='%23333333' font-family='monospace' font-size='28' text-anchor='middle' dominant-baseline='middle'%3ENO POSTER%3C/text%3E%3C/svg%3E";
 // Match .page-width and the actor grid’s rem breakpoints and gaps. Each card
 // adds a fixed 1px border on each side of its image.
@@ -1093,12 +1085,6 @@ function formatValue(value, fallback = '—') {
     return String(value);
 }
 
-function formatCount(value) {
-    const numericValue = toFiniteNumber(value);
-    if (numericValue === null || numericValue <= 0) return '—';
-    return new Intl.NumberFormat('en-US').format(numericValue);
-}
-
 function buildTmdbViewModel(candidate, tmdbDetail, wikiResult, posterResult) {
     const detail = tmdbDetail && typeof tmdbDetail === 'object' ? tmdbDetail : null;
     const source = detail || candidate || {};
@@ -1135,15 +1121,6 @@ const TMDB_STATUS_LABELS = {
     Released: '已上映',
     Rumored: '传闻'
 };
-
-function describeLanguage(code) {
-    if (typeof code !== 'string' || !/^[a-z]{2,3}$/i.test(code)) return code;
-    try {
-        return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(code) || code;
-    } catch {
-        return code;
-    }
-}
 
 function createProfileGroup(title, content, className) {
     const group = document.createElement('section');
@@ -1744,12 +1721,15 @@ function rerenderResourceLists(revealFocusIn = null, starsChanged = false) {
             updateCompletedResourceStatus(resourceResultState);
         }
     }
+    // A star can move a share into 夸克直链; the aggregate list drops it again.
+    // Rebuild that list once, after the others, instead of twice.
+    const rebuildAggregate = starsChanged && aggregateState?.data;
     for (const id of RESOURCE_LIST_IDS) {
+        if (rebuildAggregate && id === 'aggregateList') continue;
         const render = linkListRenders.get(els[id]);
         if (render) renderLinkCards(els[id], render.items, render.options, els[id] === revealFocusIn);
     }
-    // A star can move a share into 夸克直链; the aggregate list drops it again.
-    if (starsChanged && aggregateState?.data) renderAggregate(aggregateState.retry);
+    if (rebuildAggregate) renderAggregate(aggregateState.retry, els.aggregateList === revealFocusIn);
     updateResourceToolbar();
 }
 
@@ -2129,7 +2109,12 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             if (container.id) button.setAttribute('aria-controls', container.id);
             button.addEventListener('click', () => {
                 const hadFocus = document.activeElement === button;
+                const before = button.getBoundingClientRect().top;
                 renderVisibleItems(firstPageSize, hadFocus ? 'toggle' : null);
+                // The rebuild removes the row scroll anchoring held on to; keep
+                // the new 显示更多 control where 收起列表 was pressed.
+                const toggle = container.lastElementChild?.querySelector('button');
+                if (toggle) window.scrollBy({ top: toggle.getBoundingClientRect().top - before, behavior: 'instant' });
             });
             li.appendChild(button);
             frag.appendChild(li);
@@ -2281,35 +2266,6 @@ function renderResourceLoadingStates(title) {
         detail: '正在筛选包含夸克资源的匹配帖子',
         iconName: 'comments',
         iconClass: 'text-accent-gold',
-    });
-}
-
-function renderResourceDeferredStates(title, onStart) {
-    hideResourceNotice();
-    // One start button is enough; the other columns only say what they will hold.
-    setResourceStatus('资源扫描待启动，资源区接近视口或点击按钮后开始');
-    renderResourceStatus(els.quarkUrlList, {
-        title: '资源扫描待启动',
-        detail: `滚动到这里或点击按钮，开始扫描“${title}”`,
-        iconName: 'cloud',
-        iconClass: 'text-accent-red',
-        isLoading: false,
-        actionLabel: '开始扫描资源',
-        onAction: onStart
-    });
-    renderOriginalPostStatus({
-        title: '资源页面待加载',
-        detail: '资源扫描会在影视详情先显示后开始',
-        iconName: 'link',
-        iconClass: 'text-blue-500',
-        isLoading: false,
-    });
-    renderResourceStatus(els.wpzysResourceList, {
-        title: '论坛结果待加载',
-        detail: '需要时再扫描论坛，减少首屏等待和无效请求',
-        iconName: 'comments',
-        iconClass: 'text-accent-gold',
-        isLoading: false,
     });
 }
 
@@ -2888,7 +2844,6 @@ function showSearchError(error, query, searchId, onRetry = null) {
     }
 }
 
-let resourceScheduleCleanup = null;
 let resourceLoadStarted = false;
 let resourceResultState = null;
 
@@ -2919,16 +2874,9 @@ function createCandidateRequestOptions(searchOptions = {}) {
     return { ...searchOptions, signal: controller.signal };
 }
 
-function cancelResourceLoadSchedule() {
-    const cleanup = resourceScheduleCleanup;
-    resourceScheduleCleanup = null;
-    if (cleanup) cleanup();
-}
-
 function beginResourceLoad(candidate, searchId, searchOptions, loadId, { useCache = true } = {}) {
     if (!isActiveSearch(searchId, loadId) || resourceLoadStarted) return;
     resourceLoadStarted = true;
-    cancelResourceLoadSchedule();
     if (resourceResultState?.queryKey === resourceQueryKey(candidate)) {
         resourceResultState.refreshPending = true;
         setResourceStatus('正在重新扫描，已保留当前资源…', true, true);
@@ -3060,7 +3008,7 @@ function aggregateContentText(item) {
     ].filter(Boolean).join(' · ');
 }
 
-function renderAggregate(retry) {
+function renderAggregate(retry, revealFocus = false) {
     const data = aggregateState?.data;
     if (!els.aggregatePanel || !data) return;
     els.aggregatePanel.hidden = false;
@@ -3083,7 +3031,8 @@ function renderAggregate(retry) {
     });
     const meta = data.meta || {};
     // A live region re-announces every write; write only when it changes.
-    const lastSuccess = aggregateState.fetchedAt ? new Date(aggregateState.fetchedAt).toLocaleTimeString() : '';
+    // Only a failed update names the time, and the first locale call is slow.
+    const lastSuccess = aggregateState.error && aggregateState.fetchedAt ? new Date(aggregateState.fetchedAt).toLocaleTimeString() : '';
     const status = aggregateState.error ? `本次聚合更新失败，显示上次结果${lastSuccess ? `（${lastSuccess}）` : ''} · ` : '';
     const summary = status + aggregateSummaryText(meta, all.length - items.length, all);
     els.aggregateSummary.removeAttribute('aria-busy');
@@ -3109,7 +3058,7 @@ function renderAggregate(retry) {
         onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
         initialLimit: 6
     };
-    renderLinkCards(els.aggregateList, items, options);
+    renderLinkCards(els.aggregateList, items, options, revealFocus);
     const actions = [];
     // The public index answers with very different amounts from one call to the next.
     if (Object.values(meta.providers || {}).some(provider => provider.status !== 'ok') && retry) {
@@ -3311,7 +3260,6 @@ function updateCompletedResourceStatus({ result, newUrls, refreshPending, refres
 }
 
 function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
-    cancelResourceLoadSchedule();
     if (resourceResultState?.queryKey === resourceQueryKey(candidate)) {
         if (resourceResultState.refreshPending) {
             renderResourceLists(resourceResultState.result, resourceResultState.newUrls, searchOptions.signal);
@@ -3331,41 +3279,9 @@ function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
         const container = els[id];
         if (container) delete container.dataset.expanded;
     }
-
-    const title = candidate.title || candidate.originalTitle || '当前影视';
-    const start = () => beginResourceLoad(candidate, searchId, searchOptions, loadId);
-    renderResourceDeferredStates(title, start);
-
-    let observer = null;
-    let timeoutId = null;
-    let idleId = null;
-    const cleanup = () => {
-        if (observer) observer.disconnect();
-        if (timeoutId !== null) clearTimeout(timeoutId);
-        if (idleId !== null && typeof globalThis.cancelIdleCallback === 'function') {
-            globalThis.cancelIdleCallback(idleId);
-        }
-    };
-    resourceScheduleCleanup = cleanup;
-
-    const canObserveResourceSection = els.resourcesSection && typeof globalThis.IntersectionObserver === 'function';
-    const idleStart = () => {
-        if (isActiveSearch(searchId, loadId)) start();
-    };
-
-    if (canObserveResourceSection) {
-        observer = new globalThis.IntersectionObserver(entries => {
-            if (entries.some(entry => entry.isIntersecting)) start();
-        }, { rootMargin: RESOURCE_OBSERVER_ROOT_MARGIN });
-        observer.observe(els.resourcesSection);
-        timeoutId = setTimeout(idleStart, RESOURCE_AUTO_START_MS);
-    } else {
-        if (typeof globalThis.requestIdleCallback === 'function') {
-            idleId = globalThis.requestIdleCallback(idleStart, { timeout: RESOURCE_IDLE_TIMEOUT_MS });
-        } else {
-            timeoutId = setTimeout(idleStart, RESOURCE_TIMER_FALLBACK_MS);
-        }
-    }
+    // Most visitors come for the links, and the details are already on
+    // screen: start the scan now rather than wait for the section to scroll in.
+    beginResourceLoad(candidate, searchId, searchOptions, loadId);
 }
 
 const RESOURCE_FRESH_SCAN_MS = 10 * 60 * 1000;
@@ -3549,7 +3465,6 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
         && Number(activeDetailState.candidate.id) === Number(candidate.id)
         && (!requestedType || requestedType === activeDetailState.candidate.mediaType)
         ? activeDetailState : null;
-    cancelResourceLoadSchedule();
     const loadId = ++currentCandidateLoadId;
     const candidateOptions = createCandidateRequestOptions(searchOptions);
     resourceLoadStarted = false;
@@ -3937,7 +3852,6 @@ function beginSearchSession(query) {
     activeDetailState = null;
     lastSearchQuery = query;
     searchRetryAction = null;
-    cancelResourceLoadSchedule();
     resourceLoadStarted = false;
     resourceResultState = null;
     resetAggregateModule();
@@ -3986,7 +3900,6 @@ async function handleSearch({ historyMode = 'push' } = {}) {
         currentAbortController?.abort();
         abortCandidateRequests();
         abortActorPageRequests();
-        cancelResourceLoadSchedule();
         resourceLoadStarted = false;
         resourceResultState = null;
         resetAggregateModule();
@@ -4212,7 +4125,6 @@ function resetInitialView() {
     currentAbortController?.abort();
     abortCandidateRequests();
     abortActorPageRequests();
-    cancelResourceLoadSchedule();
     resourceLoadStarted = false;
     resourceResultState = null;
     resetAggregateModule();
@@ -4320,15 +4232,11 @@ window.addEventListener('popstate', event => {
 });
 
 els.jumpToResources?.addEventListener('click', () => {
-    // Entering the viewport starts the scan; the button is the keyboard and
-    // no-IntersectionObserver path to the same thing.
     els.resourcesSection?.focus({ preventScroll: true });
     els.resourcesSection?.scrollIntoView({
         behavior: matchesMedia('(prefers-reduced-motion: reduce)') ? 'auto' : 'smooth',
         block: 'start'
     });
-    Array.from(els.resourcesSection?.querySelectorAll('button') || [])
-        .find(button => button.textContent === '开始扫描资源')?.click();
 });
 
 els.favoriteToggle?.addEventListener('click', toggleFavorite);

@@ -195,7 +195,17 @@ export const TmdbAPI = {
 // The Worker answers 503 while Douban blocks its subject pages. Skip both
 // Douban requests for a while instead of waiting on them for every title.
 const DOUBAN_UNAVAILABLE_MS = 30 * 60 * 1000;
-let doubanUnavailableUntil = 0;
+// Remember the outage across reloads, new tabs and shared links too.
+const DOUBAN_UNAVAILABLE_KEY = 'iplay_douban_unavailable_until';
+let doubanUnavailableUntil = (() => {
+    try {
+        const until = Number(window.localStorage.getItem(DOUBAN_UNAVAILABLE_KEY));
+        // A clock moved back must not stretch the outage past one window.
+        return Number.isFinite(until) ? Math.min(until, Date.now() + DOUBAN_UNAVAILABLE_MS) : 0;
+    } catch {
+        return 0;
+    }
+})();
 
 function doubanUnavailableError() {
     const error = new Error('Douban detail temporarily unavailable');
@@ -216,7 +226,14 @@ export const DoubanAPI = {
         try {
             return await fetchWithTimeout(`${API_BASE}/api/douban/detail?id=${encodeURIComponent(id)}`, options);
         } catch (error) {
-            if (error?.status === 503) doubanUnavailableUntil = Date.now() + DOUBAN_UNAVAILABLE_MS;
+            if (error?.status === 503) {
+                doubanUnavailableUntil = Date.now() + DOUBAN_UNAVAILABLE_MS;
+                try {
+                    window.localStorage.setItem(DOUBAN_UNAVAILABLE_KEY, String(doubanUnavailableUntil));
+                } catch {
+                    // This page still skips Douban until the outage window ends.
+                }
+            }
             throw error;
         }
     }
