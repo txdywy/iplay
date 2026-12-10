@@ -3155,17 +3155,19 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
     const identity = { mediaId: candidate.id, mediaType: candidate.mediaType, year: candidate.year };
     const isCurrent = () => isActiveSearch(searchId, loadId) && resourceQueryKey(candidate) === queryKey;
     const retry = options => loadAggregate(candidate, searchId, searchOptions, loadId, options);
-    // A retry of the forum scan keeps a good result instead of searching
-    // again; its retry control moves to the current request.
-    if (!refresh && !resume && aggregateState?.queryKey === queryKey && aggregateState.data) {
+    // A retry of the forum scan keeps a good result, or the request still
+    // running for this load, instead of searching again; its retry control
+    // moves to the current request.
+    if (!refresh && !resume && aggregateState?.queryKey === queryKey
+        && (aggregateState.data || aggregateState.pendingSignal === searchOptions.signal)) {
         aggregateState.retry = retry;
-        renderAggregate(retry);
+        if (aggregateState.data) renderAggregate(retry);
         return;
     }
     const requestId = ++aggregateRequestSeq;
     const isNewest = () => isCurrent() && requestId === aggregateRequestSeq;
     const previous = aggregateState?.queryKey === queryKey ? aggregateState : null;
-    aggregateState = { queryKey, data: previous?.data, fetchedAt: previous?.fetchedAt, retry };
+    aggregateState = { queryKey, data: previous?.data, fetchedAt: previous?.fetchedAt, retry, pendingSignal: searchOptions.signal };
     if (!aggregateState.data) renderAggregateLoading();
     try {
         const data = await ResourceAPI.aggregate(query, searchOptions, { refresh, resume, identity });
@@ -3179,6 +3181,8 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
         updateResourceToolbar();
     } catch (error) {
         if (error?.name === 'AbortError' || !isNewest()) return;
+        // A failed request must not stop the next scan retry from asking again.
+        aggregateState.pendingSignal = null;
         console.debug('Aggregate search skipped:', error);
         // Keep an earlier result if a refresh fails.
         if (aggregateState?.data) {

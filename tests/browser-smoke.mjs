@@ -538,6 +538,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 aggregateCalls.push(url.search);
                 const mode = window.__smoke.aggregateMode;
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
+                if (mode === 'held') await new Promise(resolve => { window.__smoke.releaseAggregate = resolve; });
                 if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
                     || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
                 if (mode === 'pending') return json({ enabled: true, results: [], meta: { found: 8, matched: 3, unchecked: 3 } });
@@ -1563,10 +1564,10 @@ async function runTypingDuringSearchFlow() {
 // The aggregate module loads beside the forum scan: verified shares with what
 // is inside, the ones already listed above removed, and its own retry.
 async function runAggregateModuleFlow() {
-    const open = async (mode, title) => {
+    const open = async (mode, title, resourceMode = 'large') => {
         await command('Page.navigate', { url: baseUrl });
         await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
-        await evaluate(`window.__smoke.resourceMode = 'large'; window.__smoke.aggregateMode = ${JSON.stringify(mode)}; window.__smoke.aggregateCalls = []`);
+        await evaluate(`window.__smoke.resourceMode = ${JSON.stringify(resourceMode)}; window.__smoke.aggregateMode = ${JSON.stringify(mode)}; window.__smoke.aggregateCalls = []`);
         await search(title);
         await assertSearchReady(title);
         await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
@@ -1632,6 +1633,23 @@ async function runAggregateModuleFlow() {
         'the forum scan is unaffected by an unavailable aggregate source');
     await evaluate("document.querySelector('#aggregateList button').click()");
     await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 3");
+
+    // A scan retry while the aggregate search is still running waits for that
+    // answer instead of starting the same search again.
+    await open('held', 'Test Movie', 'alternating');
+    await waitFor("window.__smoke.releaseAggregate && window.__smoke.resourceCalls === 1 && document.querySelector('#resourcesNotice button')");
+    await evaluate("document.querySelector('#resourcesNotice button').click()");
+    await waitFor("window.__smoke.resourceCalls === 2 && document.querySelector('#resourcesStatus').getAttribute('aria-busy') === 'false'");
+    assert.equal(await evaluate('window.__smoke.aggregateCalls.length'), 1, 'a scan retry reuses the aggregate request in flight');
+    await evaluate('window.__smoke.releaseAggregate()');
+    await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 4");
+    assert.equal(await evaluate('window.__smoke.aggregateCalls.length'), 1);
+
+    // After the aggregate search failed, a scan retry asks it again.
+    await open('error-then-ok', 'Test Movie', 'alternating');
+    await waitFor("document.querySelector('#aggregateList')?.textContent.includes('聚合搜索暂时不可用') && document.querySelector('#resourcesNotice button')");
+    await evaluate("document.querySelector('#resourcesNotice button').click()");
+    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelectorAll('#aggregateList .link-item').length === 4");
 
     await open('duplicates', 'Test Movie');
     await waitFor("document.querySelector('#aggregateList')?.textContent.includes('都已在上方其他来源中')");
