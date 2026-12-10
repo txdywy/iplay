@@ -55,27 +55,22 @@ export class TelegramInbox {
     }
 
     async scheduleNext({ recovery = false } = {}) {
-        const next = this.sql.exec(`SELECT MIN(time) AS time FROM (
-            SELECT MIN(due) AS time FROM inbox WHERE payload IS NOT NULL
-            UNION ALL SELECT MIN(expires) AS time FROM inbox WHERE expires IS NOT NULL
-        )`).one().time;
-        if (next === null) return;
+        // Only pending work wakes the object. Expired dedupe markers are
+        // removed by the next enqueue or job, never by an alarm of their own.
+        const next = this.sql.exec('SELECT MIN(due) AS time FROM inbox WHERE payload IS NOT NULL').one().time;
+        if (next === null) {
+            // Clear the recovery alarm processNext set before running the job.
+            if (recovery) await this.storage.deleteAlarm();
+            return;
+        }
         const target = Math.max(Date.now() + 25, next);
         const current = await this.storage.getAlarm();
         if (current === null || current > target || recovery) await this.storage.setAlarm(target);
     }
 
+    // The platform runs at most one alarm() at a time per object.
     async alarm() {
-        if (this.processing) {
-            await this.storage.setAlarm(Date.now() + 1000);
-            return;
-        }
-        this.processing = true;
-        try {
-            await this.processNext();
-        } finally {
-            this.processing = false;
-        }
+        await this.processNext();
     }
 
     async processNext() {

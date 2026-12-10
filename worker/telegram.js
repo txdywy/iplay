@@ -141,6 +141,9 @@ export async function handleTelegramWebhook(request, env, ctx) {
     if (!Number.isSafeInteger(update?.update_id) || update.update_id <= 0) {
         return jsonResponse({ error: "Invalid update ID" }, 400);
     }
+    // Group chatter, service messages and bots' messages are never answered:
+    // acknowledge them without storing or processing them.
+    if (!isActionableUpdate(update)) return jsonResponse({ ok: true, ignored: true });
     if (env.TELEGRAM_INBOX) {
         try {
             const receipt = await enqueueTelegramUpdate(env.TELEGRAM_INBOX, getTelegramToken(env).split(':')[0], update);
@@ -449,10 +452,23 @@ function describeError(error) {
 // ---------------------------------------------------------------------------
 // Update dispatch
 
-export async function processTelegramUpdate(update, env, ctx) {
-    if (update?.callback_query) return handleCallbackQuery(update.callback_query, env, ctx);
+// The webhook and the dispatcher share this test, so an update the webhook
+// skips is exactly one the dispatcher would ignore. Commands addressed to
+// another bot (/cmd@name) pass here; handleTextMessage checks the name.
+function isActionableUpdate(update) {
+    if (update?.callback_query) return true;
     const message = update?.message;
-    if (!message?.chat?.id || !message.from?.id || message.from.is_bot) return null;
+    if (!message?.chat?.id || !message.from?.id || message.from.is_bot) return false;
+    if (message.chat.type === "private") return true;
+    if (typeof message.text !== "string") return false;
+    const { command } = parseCommand(message.text);
+    return SEARCH_COMMANDS.has(command) || ACTOR_COMMANDS.has(command) || HELP_COMMANDS.has(command);
+}
+
+export async function processTelegramUpdate(update, env, ctx) {
+    if (!isActionableUpdate(update)) return null;
+    if (update.callback_query) return handleCallbackQuery(update.callback_query, env, ctx);
+    const message = update.message;
     if (typeof message.text === "string") return handleTextMessage(message, env, ctx);
     // Photos, stickers and other content in a private chat get a short hint.
     if (message.chat.type === "private" && await enforceLimits(env, message.from.id, "search") === "ok") {
@@ -637,7 +653,8 @@ async function handleCallbackQuery(query, env, ctx) {
                 return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, startedAt });
             case "r":
                 await answer();
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true, startedAt });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0,
+                    { messageId: editableId, cacheOnly: true, fromAggregate: args[3] === "g", startedAt });
             case "rp":
                 await answer();
                 return await showPostPage(chat, env, ctx, editableId, args);
@@ -670,10 +687,10 @@ async function handleCallbackQuery(query, env, ctx) {
         }
     } catch (error) {
         logEvent("warn", "telegram_action_failed", { action, error: logErrorMessage(error) });
-        // The inbox can replay an idempotent edit after a temporary failure.
-        // Do not create a second generic error message beside the placeholder.
-        if (env[TELEGRAM_EFFECT] && (!error.telegramDefinitive || error.status === 429)) throw error;
-        await answer();
+        // The inbox can replay an idempotent edit after a temporary delivery
+        // failure. Any other error is reported now, as on the text path; every
+        // action has already answered its callback query.
+        if (shouldRetryTelegramDelivery(env, error)) throw error;
         return chat.send(`😵 操作失败：${escapeHtml(describeError(error))}`);
     }
 }
@@ -1005,7 +1022,7 @@ function resourceRetryKeyboard(detail) {
     return keyboard([[button("🔄 重新扫描", "rf", detail.mediaType, detail.id)]]);
 }
 
-async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false, startedAt = Date.now() } = {}) {
+async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false, fromAggregate = false, startedAt = Date.now() } = {}) {
     const detail = await getDetail(env, ctx, mediaType, id);
     // Every state of the message keeps a rescan button: if the Worker is cut
     // off mid-scan, the placeholder must not become a dead end.
@@ -1028,7 +1045,13 @@ async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = 
         const response = await getResources(env, ctx, detail, { refresh, cacheOnly, timeoutMs: Math.max(1, remaining) });
         if (response.status === 410) {
             const { error } = await response.json();
-            return await show(`${resourceHeader(detail, "夸克资源")}\n\n${escapeHtml(error)}`, retryMarkup);
+            if (!cacheOnly) return await show(`${resourceHeader(detail, "夸克资源")}\n\n${escapeHtml(error)}`, retryMarkup);
+            // A cache read may come from the aggregate list before any Quark
+            // scan ran: say so, and keep the way back to that list.
+            return await show(`${resourceHeader(detail, "夸克资源")}\n\n还没有夸克扫描结果，或结果已过期。`, keyboard([[
+                button("🔍 扫描夸克资源", "rf", detail.mediaType, detail.id),
+                ...(fromAggregate ? [button("🔙 聚合结果", "g", detail.mediaType, detail.id, 0)] : [])
+            ]]));
         }
         const stale = response.headers.get("X-iPlay-Stale") === "1";
         const { text, markup } = buildQuarkPage(detail, await readHandler(response), page, { stale });
@@ -1106,13 +1129,14 @@ export function buildAggregatePage(detail, data, page) {
         paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next)),
         [button(more ? "🔄 继续核验" : sourcesPending ? "🔄 重试聚合来源" : "🔄 重新搜索",
             more || sourcesPending ? "gc" : "gf", detail.mediaType, detail.id),
-            button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]
+            button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g")]
     ]);
     return { text: lines.join("\n"), markup };
 }
 
+// The trailing "g" marks a back press from the aggregate list (see showQuarkPage).
 function aggregateRetryKeyboard(detail) {
-    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]]);
+    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g")]]);
 }
 
 // Opened from a card it posts a message; paging and re-checks edit that message.
