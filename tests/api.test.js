@@ -337,6 +337,26 @@ test('an embedded follow-up answer serves identical TMDB requests without a roun
     await assert.rejects(TmdbAPI.getDetail(77, 'movie', { signal: controller.signal }), error => error.name === 'AbortError');
 });
 
+test('an embedded season detail serves only that season\'s request', async t => {
+    const requested = [];
+    const detail = { id: 66732, mediaType: 'tv', title: 'Embedded Series', seasons: [{ seasonNumber: 2 }] };
+    t.mock.method(globalThis, 'fetch', async url => {
+        const parsed = new URL(url);
+        requested.push(parsed);
+        return parsed.pathname === '/api/tmdb/search'
+            ? Response.json({ results: [], prefetched: { detail: { id: 66732, type: 'tv', season: 2, data: detail } } })
+            : Response.json({ fetched: parsed.searchParams.get('season') });
+    });
+    const { TmdbAPI } = await import('../js/api.js');
+    await TmdbAPI.search('Embedded Series 第二季');
+
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv', { season: 2 }), detail);
+    assert.equal(requested.length, 1, 'the season request stays local');
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv', { season: 1 }), { fetched: '1' }, 'another season still fetches');
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv'), { fetched: null }, 'so does the whole series');
+    assert.equal(requested.length, 3);
+});
+
 test('malformed embedded answers are ignored', async t => {
     const originalFetch = globalThis.fetch;
     const requested = [];

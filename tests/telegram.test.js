@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { TelegramInbox } from '../worker/telegram-inbox.js';
 import { WpzyCacheSession } from '../worker/wpzy-cache.js';
 import worker from '../worker/_worker.js';
@@ -172,6 +173,30 @@ test('a confident title search sends the detail card with poster, score and acti
     assert.ok(data.includes('ao|1001'));
     const urls = photo.body.reply_markup.inline_keyboard.flat().map(entry => entry.url).filter(Boolean);
     assert.deepEqual(urls, ['https://iplay.hackx64.eu.org/?id=106841&type=tv&title=%E7%B9%81%E8%8A%B1']);
+});
+
+test('a confident title search fetches its TMDB detail once while cache writes are pending', async t => {
+    const movie = tmdbDetail({ id: 11, title: '单次详情', release_date: '2020-01-01', poster_path: '/once.jpg' });
+    setup(t, { tmdb: {
+        '/search/multi': { page: 1, total_results: 1, results: [{ ...movie, media_type: 'movie' }] },
+        '/movie/11': movie
+    } });
+    const cache = globalThis.caches.default;
+    const put = cache.put;
+    cache.put = async (key, response) => {
+        await sleep(20);
+        return put(key, response);
+    };
+    const mockedFetch = globalThis.fetch;
+    const tmdbPaths = [];
+    globalThis.fetch = async (url, options) => {
+        const parsed = new URL(String(url));
+        if (parsed.hostname === 'api.themoviedb.org') tmdbPaths.push(parsed.pathname);
+        return mockedFetch(url, options);
+    };
+
+    await deliver(textMessage('单次详情'));
+    assert.equal(tmdbPaths.filter(path => path === '/3/movie/11').length, 1, 'the bot skips the page-only prefetch');
 });
 
 test('ambiguous titles become candidate buttons and a selected candidate opens its card', async t => {

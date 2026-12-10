@@ -4,6 +4,9 @@ compatibility_date = "2026-10-01"
 # Workers Builds invokes `wrangler deploy` directly. Preserve optional dashboard
 # variables there as well as in the explicit CLI fallback deployment script.
 keep_vars = true
+# A minified bundle is about half the upload and parses faster on each new
+# isolate. keep_names stays at its default, so stack traces keep function names.
+minify = true
 
 [observability]
 enabled = true

@@ -145,7 +145,7 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/search?q=流浪地球"
 
 **预取的后续响应：** Worker 按前端的路由规则预测页面的下一个 TMDB 请求，并把该请求的完整响应附在顶层 `prefetched` 中，省去一次浏览器往返：
 
-- 前端会直接打开的标题（最佳结果 `matchConfidence: "high"`，且与第二名分差不小于 `0.08`）附带 `prefetched.detail: { id, type, data }`。`data` 与 `GET /api/tmdb/detail?id={id}&type={type}` 的响应相同。
+- 前端会直接打开的标题（最佳结果 `matchConfidence: "high"`，且与第二名分差不小于 `0.08`）附带 `prefetched.detail: { id, type, data }`。`data` 与 `GET /api/tmdb/detail?id={id}&type={type}` 的响应相同。剧集的分季搜索（`searchMeta.season` 为 N）在 TMDB 列出该季时另带 `season: N`，`data` 即 `&season=N` 详情请求的响应；该季不存在时不附带详情，页面自行请求并得到 `season_not_found`。
 - 没有可靠标题（无结果、`matchScore < 0.72`，或存在 `exactPerson` 而片名不是精确匹配）时附带 `prefetched.person: { query, data }`。`data` 与 `GET /api/tmdb/person?q={query}`（默认分页）的响应相同，包括同名人物的 `personCandidates`。
 - 需要用户确认候选时不预取。Worker 在搜索截止时间内最多额外等待 1.5 秒；更慢的查找在响应后继续执行以写入边缘缓存。失败、降级或上游要求停止（401/403/429/503/504）时不附带该字段。
 
@@ -229,7 +229,7 @@ GET /api/tmdb/detail?id={id}&type={type}&season={season}
 |------|------|------|------|
 | `id` | number | 是 | TMDB 媒体 ID |
 | `type` | string | 否 | 指定类型：`movie` 或 `tv`；指定后不会跨类型回退（两种 ID 属于不同命名空间）；未指定时才尝试两种类型 |
-| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。作品存在但季号不存在时返回 `404` 和 `code: "season_not_found"`，参数无效或用于电影时返回 `400` |
+| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。作品存在但季号不存在时返回 `404` 和 `code: "season_not_found"`，参数无效或用于电影时返回 `400`。Worker 缓存的季列表最多保留一天；季号比其中最新一季大 1–2 时，先绕过缓存向 TMDB 重新确认一次，更大的季号直接返回 `404` |
 
 **Example Request：**
 
@@ -564,7 +564,7 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 
 | 接口 | Worker 内部缓存时长 | 缓存键 |
 |------|----------|--------|
-| `/api/tmdb/search` | 24h | TMDB 原始请求 URL |
+| `/api/tmdb/search` | 24h；空搜索结果与空 IMDb `/find` 结果 1h | TMDB 原始请求 URL |
 | `/api/tmdb/person` | 24h | TMDB 人物搜索与 combined credits 请求 URL |
 | `/api/tmdb/detail` | 24h | TMDB 原始请求 URL |
 | `/api/douban/search` | 24h；空结果 1h | `douban-search-cache.local/?q={query}` |
@@ -573,11 +573,11 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 | `/api/poster` | 成功结果 24h；查询失败不缓存 | 有 TMDB 身份时 `poster-v7-cache.local/?id={id}&type={type}&imdb={imdb}`，否则 `poster-v7-cache.local/?title={title}&year={year}` |
 | `/api/wiki/zh` | 24h | `wiki-zh-v9-cache.local/?q={query}&type={type}&year={year}&id={id}` |
 
-> 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
+> 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。TMDB 作品详情与人物条目只缓存规范化时读取的部分（前 8 位演员、导演与编剧类职务、人物的出演作品），旧的完整条目仍可直接使用。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
 
 详情页即使返回 HTTP 200，只要是维护、临时不可用或频率限制状态页，也会计为失败页、保留来源入口、返回部分完成并仅在 Worker 内缓存 15 分钟。普通帖子正文讨论这些问题不会被误判。缓存命名空间带版本号（当前为资源 v19、海报 v7、Wiki v9），匹配规则变化时递增，以排除旧规则产生的条目。
 
-Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只刷新 `CRON_REFRESH_TITLES`（逗号分隔，最多 20 个）中配置的标题，绕过旧缓存重新写入 TMDB 搜索和详情缓存；未配置时不发起任何请求。
+Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只刷新 `CRON_REFRESH_TITLES`（逗号分隔，最多 12 个，超出部分忽略并记录警告）中配置的标题，绕过旧缓存重新写入 TMDB 搜索和详情缓存；任一标题的搜索或详情刷新失败时，本次运行在 Cron 事件中记为失败；未配置时不发起任何请求。
 
 ---
 

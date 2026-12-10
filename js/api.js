@@ -59,7 +59,9 @@ function rememberPrefetched(prefetched) {
         && (detail.type === 'movie' || detail.type === 'tv')
         && detail.data.id === detail.id && detail.data.mediaType === detail.type
         && typeof detail.data.title === 'string' && detail.data.title.trim()) {
-        entries.push([tmdbDetailUrl(detail.id, detail.type), detail.data]);
+        // A season search embeds the answer to its "detail&season=N" request.
+        const season = Number.isSafeInteger(detail.season) && detail.season > 0 && detail.season <= 99 ? detail.season : undefined;
+        entries.push([tmdbDetailUrl(detail.id, detail.type, season), detail.data]);
     }
     if (isPlainObject(person?.data) && typeof person.query === 'string' && person.query.trim()
         && Array.isArray(person.data.credits)

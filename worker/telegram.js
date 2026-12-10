@@ -685,7 +685,8 @@ async function runSearch(chat, env, ctx, query) {
     let tmdbSearch = null;
     let tmdbError = null;
     try {
-        tmdbSearch = await readHandler(handleTmdbSearch(query, env, ctx));
+        // The bot makes its own follow-up request; skip the page's prefetch.
+        tmdbSearch = await readHandler(handleTmdbSearch(query, env, ctx, { prefetch: false }));
     } catch (error) {
         tmdbError = error;
     }

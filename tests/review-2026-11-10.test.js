@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { setTimeout } from 'node:timers';
 import worker from '../worker/_worker.js';
 import { createResourceTitleMatcher, resourceTitleHasYear } from '../worker/resources.js';
 
@@ -139,7 +138,29 @@ test('"第N部" searches without the marker and does not restrict results to ser
     assert.ok(strict.results.every(item => item.mediaType === 'tv'));
 });
 
-test('a season search does not wait for a detail the page cannot reuse', async t => {
+test('a season search embeds the detail its season request returns', async t => {
+    mock(t, async url => {
+        const path = new URL(String(url)).pathname;
+        if (path.includes('/search/')) {
+            return Response.json({ results: [{ id: 5, media_type: 'tv', name: '庆余年', first_air_date: '2019-11-26' }] });
+        }
+        return Response.json({
+            id: 5, name: '庆余年', external_ids: {}, credits: { cast: [], crew: [] },
+            seasons: [{ season_number: 1, episode_count: 46 }, { season_number: 2, episode_count: 36 }]
+        });
+    });
+    const data = await search('庆余年 第二季', 'season-prefetch');
+    assert.equal(data.searchMeta.season, 2);
+    assert.deepEqual([data.prefetched?.detail?.id, data.prefetched?.detail?.type, data.prefetched?.detail?.season], [5, 'tv', 2]);
+
+    const response = await worker.fetch(new Request('https://worker.test/api/tmdb/detail?id=5&type=tv&season=2', {
+        headers: { 'cf-connecting-ip': 'season-prefetch-detail' }
+    }), { TMDB_API_KEY: 'test' }, { waitUntil() {} });
+    assert.equal(response.status, 200);
+    assert.deepEqual(data.prefetched.detail.data, await response.json(), 'the payload is the season request\'s answer');
+});
+
+test('a season search embeds no detail for a season TMDB does not list', async t => {
     let detailRequested = false;
     mock(t, async url => {
         const path = new URL(String(url)).pathname;
@@ -147,14 +168,11 @@ test('a season search does not wait for a detail the page cannot reuse', async t
             return Response.json({ results: [{ id: 5, media_type: 'tv', name: '庆余年', first_air_date: '2019-11-26' }] });
         }
         detailRequested = true;
-        await new Promise(resolve => setTimeout(resolve, 1200));
         return Response.json({ id: 5, name: '庆余年', external_ids: {}, credits: { cast: [], crew: [] } });
     });
-    const started = Date.now();
-    const data = await search('庆余年 第二季', 'season-wait');
-    assert.ok(Date.now() - started < 600, 'the response is not held for the prefetch');
-    assert.equal(data.prefetched, undefined);
-    assert.equal(detailRequested, true, 'the upstream cache is still warmed');
+    const data = await search('庆余年 第二季', 'season-missing');
+    assert.equal(data.prefetched, undefined, 'the page makes its own request and gets the season_not_found answer');
+    assert.equal(detailRequested, true, 'the upstream detail is still requested');
 });
 
 test('"第N部" is found before a year or type word and ignored after a named season', async t => {
