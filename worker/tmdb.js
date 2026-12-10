@@ -41,6 +41,14 @@ const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
 
 const TMDB_POSTER_SIZE = "w500";
 
+// normalizeTmdbDetail reads only these credits, and the cached TMDB detail
+// keeps only these (see slimTmdbPayload), so the two cannot drift apart.
+const TMDB_DETAIL_CAST_LIMIT = 8;
+
+const TMDB_WRITER_JOBS = new Set(["Writer", "Screenplay", "Story"]);
+
+const TMDB_CREDIT_JOBS = new Set(["Director", ...TMDB_WRITER_JOBS]);
+
 const SEARCH_MAX_ATTEMPTS = 6;
 
 const SEARCH_MAX_RESULTS = 20;
@@ -207,7 +215,7 @@ export function normalizeTmdbDetail(data, type) {
     const year = parseYear(isMovie ? data.release_date : data.first_air_date);
     const credits = isObject(data.credits) ? data.credits : {};
     const castDetails = Array.isArray(credits.cast)
-        ? credits.cast.filter(isObject).slice(0, 8).map(person => ({
+        ? credits.cast.filter(isObject).slice(0, TMDB_DETAIL_CAST_LIMIT).map(person => ({
             id: toSafeTmdbId(person.id),
             name: pickTmdbText(person.name),
             character: pickTmdbText(person.character) || null,
@@ -215,13 +223,13 @@ export function normalizeTmdbDetail(data, type) {
         })).filter(person => person.name)
         : [];
     const cast = castDetails.map(person => person.name);
-    const crew = Array.isArray(credits.crew) ? credits.crew.filter(isObject) : [];
+    const crew = Array.isArray(credits.crew) ? credits.crew.filter(person => isObject(person) && TMDB_CREDIT_JOBS.has(person.job)) : [];
     const director = new Set();
     const writer = new Set();
 
     for (const person of crew) {
         if (person.job === "Director") director.add(person.name);
-        if (["Writer", "Screenplay", "Story"].includes(person.job)) writer.add(person.name);
+        if (TMDB_WRITER_JOBS.has(person.job)) writer.add(person.name);
     }
 
     const cleanDirector = [...director].filter(Boolean);
@@ -278,6 +286,27 @@ function isValidTmdbPayload(path, data, params = {}) {
             && (!expectsCredits || (isObject(data.combined_credits) && Array.isArray(data.combined_credits.cast)));
     }
     return true;
+}
+
+// Cached TMDB title and person entries are deliberately trimmed to what the
+// normalizers read: every cache hit parses the whole stored body, and full
+// credit lists make that several times larger. Widen this before reading more.
+function slimTmdbPayload(path, data) {
+    if (/^\/(?:movie|tv)\/\d+$/.test(path)) {
+        if (!isObject(data.credits) || !Array.isArray(data.credits.cast) || !Array.isArray(data.credits.crew)) return data;
+        return {
+            ...data,
+            credits: {
+                cast: data.credits.cast.filter(isObject).slice(0, TMDB_DETAIL_CAST_LIMIT),
+                crew: data.credits.crew.filter(person => isObject(person) && TMDB_CREDIT_JOBS.has(person.job))
+            }
+        };
+    }
+    if (/^\/person\/\d+$/.test(path)) {
+        if (!isObject(data.combined_credits) || !Array.isArray(data.combined_credits.cast)) return data;
+        return { ...data, combined_credits: { cast: data.combined_credits.cast } };
+    }
+    return data;
 }
 
 export async function fetchTmdbJson(path, params, env, ctx, options = {}) {
@@ -372,13 +401,19 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
     }
 
     if (!cachedResponse) {
+        // Return the stored shape on a miss too, so later hits see the same data.
+        data = slimTmdbPayload(path, data);
+        // An empty search or IMDb-id lookup may be a title TMDB has not
+        // indexed yet: keep that answer for an hour rather than a day.
+        // Validation guarantees both /find result arrays.
+        const empty = Array.isArray(data.results)
+            ? data.results.length === 0
+            : /^\/find\//.test(path) && data.movie_results.length + data.tv_results.length === 0;
         const cacheResponse = new Response(JSON.stringify(data), {
             status: response.status,
             headers: {
                 "Content-Type": "application/json;charset=UTF-8",
-                // An empty search may be a title TMDB has not indexed yet:
-                // keep that answer for an hour rather than a day.
-                "Cache-Control": `public, max-age=${Array.isArray(data?.results) && data.results.length === 0 ? 3600 : 86400}`
+                "Cache-Control": `public, max-age=${empty ? 3600 : 86400}`
             }
         });
         scheduleCachePut(ctx, cacheKey, cacheResponse);
@@ -853,9 +888,15 @@ async function prefetchTmdbFollowUp(body, { query, env, ctx, deadline }) {
     const waitMs = Math.min(SEARCH_PREFETCH_WAIT_MS, deadline.expiresAt - Date.now());
     if (!followUp || waitMs < SEARCH_PREFETCH_MIN_WAIT_MS) return null;
 
+    // A season query makes the page request "detail&season=N". That answer is
+    // this same detail once the season exists; a missing season gets no
+    // payload, so the page's own request still reports it.
+    const season = followUp.kind === "detail" && followUp.type === "tv" ? body.searchMeta.season : null;
     const lookup = followUp.kind === "detail"
         ? fetchNormalizedTmdbDetail(followUp.id, [followUp.type], env, ctx)
-            .then(data => ({ detail: { id: followUp.id, type: followUp.type, data } }))
+            .then(data => (!season || data.seasons.some(entry => entry.seasonNumber === season))
+                ? { detail: { id: followUp.id, type: followUp.type, ...(season ? { season } : {}), data } }
+                : null)
         : buildTmdbPersonPayload(query, env, ctx, { personId: null, offset: 0, limit: PERSON_DEFAULT_PAGE_SIZE, requestedMediaType: null })
             // Only a complete answer may stand in for the page's own request.
             .then(({ body: data, cacheable }) => cacheable ? { person: { query, data } } : null);
@@ -866,9 +907,6 @@ async function prefetchTmdbFollowUp(body, { query, env, ctx, deadline }) {
     // A slower lookup keeps running and caches its upstream answer, so the
     // page's own request after this response can still reuse it.
     ctx?.waitUntil?.(settled);
-    // A season query makes the page request "detail&season=N", which this
-    // payload cannot answer: warm the upstream cache without waiting.
-    if (followUp.kind === "detail" && followUp.type === "tv" && body.searchMeta.season) return null;
     let timer;
     const timeout = new Promise(resolve => { timer = setTimeout(resolve, waitMs, null); });
     try {
@@ -1253,7 +1291,9 @@ async function resolveSeasonSearchAlias({ alias, includeMovie }, env, ctx, deadl
     ];
 }
 
-export async function handleTmdbSearch(query, env, ctx) {
+// Callers that make their own follow-up request (the Telegram bot) opt out of
+// the page-only prefetch instead of waiting for an answer they discard.
+export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetch = true } = {}) {
     const queryCheck = validateRequiredText(query, "query");
     if (queryCheck.error) return queryCheck.error;
     query = queryCheck.value;
@@ -1272,7 +1312,7 @@ export async function handleTmdbSearch(query, env, ctx) {
         let degraded = false;
         let exactPerson = null;
 
-        const runSearch = async (path, searchQuery, language, params = {}, mediaType = null, strategy = "direct") => {
+        const runSearch = async (path, searchQuery, language, params = {}, mediaType = null, strategy = "direct", preloaded = null) => {
             if (attempts >= SEARCH_MAX_ATTEMPTS || isDeadlineExpired(deadline) || stopFallback) {
                 if (attempts < SEARCH_MAX_ATTEMPTS) degraded = true;
                 return rankTmdbCandidates(entries, intent, scoreText);
@@ -1284,9 +1324,11 @@ export async function handleTmdbSearch(query, env, ctx) {
             attempts += 1;
 
             try {
-                const data = path === "/search/multi"
-                    ? await fetchTmdbSearch(searchQuery, language, env, ctx, { deadline })
-                    : await fetchTmdbTypedSearch(path.slice("/search/".length), searchQuery, language, env, ctx, params, { deadline });
+                const data = preloaded
+                    ? await preloaded
+                    : path === "/search/multi"
+                        ? await fetchTmdbSearch(searchQuery, language, env, ctx, { deadline })
+                        : await fetchTmdbTypedSearch(path.slice("/search/".length), searchQuery, language, env, ctx, params, { deadline });
                 successfulAttempt = true;
                 if (path === "/search/multi" && !exactPerson) exactPerson = findExactTmdbActor(data.results, intent.originalQuery);
                 // A literal title such as "The Truman Show" is stronger evidence
@@ -1334,7 +1376,10 @@ export async function handleTmdbSearch(query, env, ctx) {
                 const data = await fetchTmdbFindByExternalId(imdbId, "zh-CN", env, ctx, { deadline });
                 successfulAttempt = true;
                 ranked = rankTmdbCandidates(getTmdbFindEntries(data), intent, scoreText);
-                return await buildTmdbSearchResponse(ranked, intent, 1, { cacheable: true, prefetch: { query, env, ctx, deadline } });
+                return await buildTmdbSearchResponse(ranked, intent, 1, {
+                    cacheable: true,
+                    prefetch: allowPrefetch ? { query, env, ctx, deadline } : null
+                });
             } catch (error) {
                 logEvent("error", "tmdb_external_id_failed", { error: logErrorMessage(error) });
                 return errorResponse(error);
@@ -1359,10 +1404,16 @@ export async function handleTmdbSearch(query, env, ctx) {
             degraded = true;
         }
 
-        ranked = await runSearch("/search/multi", intent.originalQuery, "zh-CN");
         // The title without "第N部" usually matches the first work exactly, so
         // the sequel has to be looked up even when that match is confident.
-        if (intent.sequelQuery) ranked = await runSearch("/search/multi", intent.sequelQuery, "zh-CN", {}, null, "sequel");
+        // Its request does not depend on the first answer: send both at once.
+        const sequelData = intent.sequelQuery
+            ? fetchTmdbSearch(intent.sequelQuery, "zh-CN", env, ctx, { deadline })
+            : null;
+        // runSearch skips this answer when the first search stops the fallback.
+        sequelData?.catch(() => {});
+        ranked = await runSearch("/search/multi", intent.originalQuery, "zh-CN");
+        if (intent.sequelQuery) ranked = await runSearch("/search/multi", intent.sequelQuery, "zh-CN", {}, null, "sequel", sequelData);
         // Title fallbacks for a Chinese actor name only find works that mention
         // the name. Latin names keep the en-US pass: it can find the exact
         // English title of a foreign-language work.
@@ -1425,7 +1476,7 @@ export async function handleTmdbSearch(query, env, ctx) {
             exactPerson,
             cacheable: !degraded,
             // An upstream that asked us to stop would refuse the follow-up too.
-            prefetch: stopFallback ? null : { query, env, ctx, deadline }
+            prefetch: allowPrefetch && !stopFallback ? { query, env, ctx, deadline } : null
         });
     } catch (e) {
         logEvent("error", "tmdb_search_failed", { error: logErrorMessage(e) });
@@ -1457,7 +1508,26 @@ export async function handleTmdbDetail(id, type, requestedSeason, env, ctx) {
     // untyped links may probe both; an explicit type must preserve identity.
     const attemptOrder = hasExplicitType ? [type] : ["movie", "tv"];
     try {
-        const detail = await fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx);
+        let detail = await fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx);
+        // The edge copy is kept for a day. A season just past the listed ones
+        // may have been added since, so check TMDB once before answering 404;
+        // a far-off number such as 99 never costs an upstream request. A
+        // recheck that still finds no such season is remembered for an hour,
+        // so repeated "next season" lookups do not refetch the series each time.
+        const latestSeason = Math.max(0, ...detail.seasons.map(entry => entry.seasonNumber));
+        if (season !== null && season > latestSeason && season <= latestSeason + 2) {
+            const missKey = new Request(`https://tmdb-season-miss-v1-cache.local/?id=${id}&season=${season}&latest=${latestSeason}`);
+            if (!await serveCachedJson(missKey)) {
+                const fresh = await fetchNormalizedTmdbDetail(id, [detail.mediaType], env, ctx, { refreshCache: true })
+                    .catch(() => null);
+                if (fresh) detail = fresh;
+                if (fresh && !fresh.seasons.some(entry => entry.seasonNumber === season)) {
+                    scheduleCachePut(ctx, missKey, new Response("{}", {
+                        headers: { "Content-Type": "application/json;charset=UTF-8", "Cache-Control": "public, max-age=3600" }
+                    }));
+                }
+            }
+        }
         if (season !== null && !detail.seasons.some(entry => entry.seasonNumber === season)) {
             const availableSeasons = detail.seasons.filter(entry => entry.seasonNumber > 0).length;
             const message = availableSeasons
@@ -1471,7 +1541,7 @@ export async function handleTmdbDetail(id, type, requestedSeason, env, ctx) {
     }
 }
 
-async function fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx) {
+async function fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx, { refreshCache = false } = {}) {
     const deadline = createDeadline(FALLBACK_TOTAL_TIMEOUT_MS);
     let lastError = null;
 
@@ -1480,7 +1550,7 @@ async function fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx) {
             const data = await fetchTmdbJson(`/${candidateType}/${id}`, {
                 language: "zh-CN",
                 append_to_response: "external_ids,credits"
-            }, env, ctx, { deadline });
+            }, env, ctx, { deadline, refreshCache });
             return normalizeTmdbDetail(data, candidateType);
         } catch (e) {
             lastError = e;

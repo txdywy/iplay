@@ -258,16 +258,15 @@ function snapshotNeedsWork(state) {
 
 const STATUS_RANK = { available: 0, unknown: 1, passcode_required: 2 };
 
-async function verifyCandidates(candidates, ctx, deadline, attempts, previous, quarkBudget = QUARK_REQUEST_BUDGET) {
-    const budget = { remaining: quarkBudget };
+async function verifyCandidates(candidates, ctx, deadline, attempts, previous, budget) {
     const checked = new Map(previous);
     const pending = candidates.filter(({ id }) => !checked.has(id));
     const retries = candidates.filter(({ id }) => checked.has(id)
         && (checked.get(id).status === undefined || checked.get(id).contentPending));
     const check = async candidate => {
-        const probe = passcode => probeQuarkShare(candidate.id, ctx, {
+        const probe = (passcode, needsPasscode = false) => probeQuarkShare(candidate.id, ctx, {
             // The index listed these codes; the Worker read them itself.
-            passcode, listed: true, listing: true, attempts, budget, timeoutMs: QUARK_CHECK_TIMEOUT_MS, deadline, cache: false
+            passcode, listed: true, listing: true, needsPasscode, attempts, budget, timeoutMs: QUARK_CHECK_TIMEOUT_MS, deadline, cache: false
         });
         const previousCredential = checked.get(candidate.id)?.credential;
         if (previousCredential && previousCredential.password === candidate.alternate?.password) {
@@ -275,8 +274,9 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous, q
         }
         const result = await probe(candidate.credential?.password);
         if (result.status !== 'passcode_mismatch' || !candidate.alternate) return result;
+        // Quark has just asked this share for a passcode: submit the other one at once.
         const alternate = budget.remaining <= 0 || isDeadlineExpired(deadline)
-            ? { failure: 'budget' } : await probe(candidate.alternate.password);
+            ? { failure: 'budget' } : await probe(candidate.alternate.password, true);
         if (alternate.passcodeVerified) return { ...alternate, credential: candidate.alternate };
         if (alternate.status === undefined || alternate.status === 'passcode_required') {
             return { failure: alternate.failure || 'passcode_limit', credential: candidate.alternate };
@@ -540,9 +540,13 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             }
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, quarkBudget);
+            const budget = { remaining: quarkBudget };
+            const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, budget);
             const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]), createLooseNameCheck([query, ...aliases]));
-            const partial = body.meta.unknown > 0 || body.meta.contentPending > 0 || body.meta.unchecked > 0 || found < THIN_INDEX_RESPONSE
+            // Shares left for want of this invocation's request budget are the same
+            // ones a new search would leave; only a resume reaches them.
+            const cutShort = budget.remaining > 0 && (body.meta.contentPending > 0 || body.meta.unchecked > 0);
+            const partial = body.meta.unknown > 0 || cutShort || found < THIN_INDEX_RESPONSE
                 || Object.values(providers).some(provider => provider.status !== 'ok');
             if (body.meta.checkFailures) logEvent('warn', 'aggregate_checks_inconclusive', { reasons: body.meta.checkFailures, candidates: candidates.length });
             // Resuming continues a search; it does not extend the life of the

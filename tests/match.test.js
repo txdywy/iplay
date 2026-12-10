@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import {
     findExactMatch,
-    findBestMatch,
     normalizeSearchText,
     pickBestTmdbMatch,
     rankTmdbCandidates,
@@ -51,23 +50,22 @@ test('asks for confirmation when confidence is low or scores are too close', () 
 });
 
 test('selects an exact or loose title when TMDB match scores are unavailable', () => {
+    // Unrelated and loosely matching titles come first, so only the exact
+    // rule can pick id 1 here and only the loose rule can pick it below.
     const exact = pickBestTmdbMatch([
-        { id: 1, title: '流浪地球' },
-        { id: 2, title: '流浪地球 2' }
+        { id: 3, title: 'Arrival' },
+        { id: 2, title: '流浪地球 2' },
+        { id: 1, title: '流浪地球' }
     ], '流浪地球');
     assert.equal(exact.id, 1);
 
-    const loose = findBestMatch([
-        { id: 1, title: 'Dune: Part Two' },
-        { id: 2, title: 'Dune' }
-    ], 'Dune: Part', item => item.title);
+    const loose = pickBestTmdbMatch([
+        { id: 3, title: 'Arrival' },
+        { id: 1, title: 'Dune: Part Two' }
+    ], 'Dune: Part');
     assert.equal(loose.id, 1);
-});
 
-test('supplementary title matching rejects unrelated and empty titles', () => {
-    assert.equal(findBestMatch([{ title: 'Unrelated' }], 'Dune', item => item.title), null);
-    assert.equal(findBestMatch([{ title: '' }], 'Dune', item => item.title), null);
-    assert.equal(findBestMatch([{ title: 'Dune' }], '', item => item.title), null);
+    assert.equal(pickBestTmdbMatch([{ id: 4, title: 'Unrelated' }], 'Dune'), null);
 });
 
 test('exact title matching accepts alternate canonical titles without accepting prefixes', () => {

@@ -93,7 +93,7 @@ python3 -m http.server 4173 --bind 127.0.0.1
 BROWSER_WS='ws://127.0.0.1:9224/devtools/page/<page-id>' npm run test:browser
 ```
 
-烟测覆盖首屏搜索、资源区进入视口后的自动启动、资源失败重试与展开列表保留、所选演员 ID 的失败恢复、分享 ID 和媒体类型校验、详情片名/年份更新后的补充查询、旧搜索请求保护，以及不支持 `IntersectionObserver` 时的定时器回退。可直接运行 `npm run test:browser:ci` 自动启动隔离 Chrome 和本地静态服务器。
+烟测覆盖首屏搜索、详情显示后资源扫描的自动启动、资源失败重试与展开列表保留、所选演员 ID 的失败恢复、分享 ID 和媒体类型校验、详情片名/年份更新后的补充查询，以及旧搜索请求保护。可直接运行 `npm run test:browser:ci` 自动启动隔离 Chrome 和本地静态服务器。
 
 1.0.16 包含 38 条命名浏览器流程，覆盖全部资源可达、详情重试保留及恢复后的身份校验、长资源标题与真实键盘操作。测试拦截 API 并阻止 Google Fonts 请求，避免外部字体服务阻塞冷启动；这组检查验证应用行为，不代表已验证字体 CDN 或所有第三方服务。静态服务与 Chrome 调试端口准备检查对响应头和正文都设置实际截止期限。生产数据由 `test:live` 单独验证，可设置 `LIVE_REQUIRE_WPZY=1` 要求 WPZY 搜索成功且至少验证一个公开帖中的分享链接；资源响应另需确认对外 `no-store`。
 
@@ -103,7 +103,7 @@ BROWSER_WS='ws://127.0.0.1:9224/devtools/page/<page-id>' npm run test:browser
 
 1.0.20 增至 42 条流程：搜索响应预取详情或演员结果时，页面不再发送对应的详情或人物请求，补充数据仍按确认后的片名加载。`tests/search-prefetch.test.js` 覆盖高置信度标题预取详情、需确认的近分候选不预取、详情失败与慢查找不影响搜索、无可靠标题时预取演员、降级的演员结果不预取，以及上游要求停止时不再发起后续查询。
 
-1.0.26 当前执行 41 条浏览器流程，新增主海报与备用海报均失败后的终态提示及不循环重试检查。搜索评分基准在加载的测试模块中关闭后续预取，确保历史与当前版本比较相同的六次片名搜索；实际预取行为仍由单元、浏览器和原生运行时测试独立验证。
+1.0.26 新增主海报与备用海报均失败后的终态提示及不循环重试检查；当前执行的完整流程以烟测结束时输出的 `flows` 列表为准。搜索评分基准在加载的测试模块中关闭后续预取，确保历史与当前版本比较相同的六次片名搜索；实际预取行为仍由单元、浏览器和原生运行时测试独立验证。
 
 ### 可重复性能验证
 
@@ -113,14 +113,13 @@ PERF_PROFILE=desktop PERF_OUTPUT=/tmp/iplay-desktop.json npm run test:performanc
 PERF_OUTPUT=/tmp/iplay-worker.json npm run test:performance:worker
 PERF_OUTPUT=/tmp/iplay-search.json npm run test:performance:search
 PERF_OUTPUT=/tmp/iplay-parser.json npm run test:performance:parser
-PERF_OUTPUT=/tmp/iplay-parser-diff.json node tests/resource-parser-differential.mjs
 ```
 
 浏览器基准使用固定 API、字体隔离、3 次冷缓存加载、288 张演员卡片、真实点击事件与 100 项资源展开。默认 390×844、300ms 延迟、96 KiB/s 下载、6 倍 CPU 降速；桌面为 1280×900、40ms、1536 KiB/s、原生 CPU。`SMOKE_SITE_ROOT` 可指向历史静态快照，复用相同测量脚本；不操作用户日常浏览器。追踪为 Chrome JSON，可导入 DevTools。
 
 资源基准模拟 12 页，其中第 1/7 页各 600ms、其余 30ms，通过公开 Worker 路由验证结果顺序、12 页完成和并发不超过 6。所有性能数值均为实验室数据；单次 Event Timing 不是现场 INP。CI 验证功能和调度约束，不把硬件相关的绝对时延当作稳定门槛。
 
-搜索基准默认以 `9a53377`（1.0.17）为基线，`PERF_BASE_REF` 可覆盖；它使用固定上游、15 轮交错运行与预热，核对完整响应和上游调用序列，并单独统计纯文本评分调用次数。解析基准通过公开资源路由读取普通页面及约 2MiB 的 200,000 外链页面；瞬时 heap delta 是 Node 进程样本，不是峰值内存或 workerd CPU。差分脚本仅在内存中的分析模块导出旧/新私有解析函数，以固定种子生成 30,000 页面、五种容量共 150,000 比较；不改变生产导出。
+搜索基准默认以 `9a53377`（1.0.17）为基线，`PERF_BASE_REF` 可覆盖；它使用固定上游、15 轮交错运行与预热，核对完整响应和上游调用序列，并单独统计纯文本评分调用次数。解析基准通过公开资源路由读取普通页面及约 2MiB 的 200,000 外链页面；瞬时 heap delta 是 Node 进程样本，不是峰值内存或 workerd CPU。
 
 演员图片字节模型需要先下载三个公开 JPEG 变体（不提交海报图片）：
 
@@ -134,163 +133,6 @@ IMAGE_FIXTURE_DIR=/tmp/iplay-image-fixture PERF_OUTPUT=/tmp/iplay-images.json np
 ```
 
 该模型在 Chrome 拦截器中发送真实 JPEG 字节，分别检查移动 DPR 1/2/3 与桌面 DPR 1/2，记录当前选中的位图、卡片宽度、请求数与缓存状态。三张卡共享一张图，避免把请求去重误计成收益；输入文件的尺寸和 SHA-256 均记录。`fulfilledBodyBytes` 为模型实际发送的 JPEG 载荷，独立于 CDP 的 `encodedDataLength`（拦截响应可能为 0），不代表公网 CDN 时延或所有海报的压缩比例。
-
-下面的 Vitest 示例仅用于团队未来需要 watch 模式或更丰富 mock API 时参考；当前项目不依赖 Vitest。
-
-### 可选安装
-
-```bash
-npm install --save-dev vitest
-```
-
-在 `package.json` 中添加测试脚本：
-
-```json
-{
-  "scripts": {
-    "test:vitest": "vitest run",
-    "test:watch": "vitest",
-    "test:unit:vitest": "vitest run --reporter=verbose"
-  }
-}
-```
-
-### Scorer 测试用例
-
-创建 `js/scorer.test.js`：
-
-```javascript
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { calculateRecommendationScore, getRecommendationLabel } from './scorer.js';
-
-describe('calculateRecommendationScore', () => {
-  beforeEach(() => {
-    vi.stubGlobal('localStorage', {
-      getItem: vi.fn(() => null),
-      setItem: vi.fn(),
-    });
-  });
-
-  it('高分 + 偏好类型 => 天选好剧 (>=85)', () => {
-    const result = calculateRecommendationScore({
-      rating: 9.2,
-      votes: 500000,
-      genres: ['喜剧', '剧情'],
-      hasWiki: true,
-      source: 'tmdb',
-      summary: '一部非常好看的喜剧剧情片'
-    });
-    expect(result.score).toBeGreaterThanOrEqual(85);
-    expect(result.report.pros).toContain('TMDB评分极高 (9.2)');
-    expect(result.report.pros).toContain('符合喜剧偏好');
-  });
-
-  it('中等评分 + 中性类型 => 50-70 分', () => {
-    const result = calculateRecommendationScore({
-      rating: 7.5,
-      votes: 20000,
-      genres: ['剧情'],
-      hasWiki: true,
-      source: 'douban',
-      summary: '一部普通的剧情片'
-    });
-    expect(result.score).toBeGreaterThanOrEqual(50);
-    expect(result.score).toBeLessThanOrEqual(70);
-  });
-
-  it('低分 + 厌恶类型 => 极度劝退 (<50)', () => {
-    const result = calculateRecommendationScore({
-      rating: 5.0,
-      votes: 1000,
-      genres: ['恐怖', '战争'],
-      hasWiki: false,
-      source: 'tmdb',
-      summary: ''
-    });
-    expect(result.score).toBeLessThan(50);
-    expect(result.report.cons).toContain('包含恐怖元素');
-    expect(result.report.cons).toContain('战争题材，可能含暴力或血腥镜头');
-  });
-
-  it('无评分 + 无 Wiki + 无简介 => 扣分', () => {
-    const result = calculateRecommendationScore({
-      rating: 0,
-      votes: 0,
-      genres: [],
-      hasWiki: false,
-      source: 'tmdb',
-      summary: ''
-    });
-    expect(result.score).toBeLessThanOrEqual(38); // 30 base + 0 heat + 10 pref - 2 penalty
-  });
-
-  it('致命缺陷 (恐怖 -3.0) => 上限 59', () => {
-    const result = calculateRecommendationScore({
-      rating: 9.5,
-      votes: 1000000,
-      genres: ['恐怖'],
-      hasWiki: true,
-      source: 'tmdb',
-      summary: '一部高分的恐怖片'
-    });
-    expect(result.score).toBeLessThanOrEqual(59);
-    expect(result.report.cons[0]).toBe('⚠️ 严重触及雷区 (包含你讨厌的元素)');
-  });
-
-  it('现象级爆款 => 热度分加成', () => {
-    const result = calculateRecommendationScore({
-      rating: 8.5,
-      votes: 500000,
-      genres: ['喜剧'],
-      hasWiki: true,
-      source: 'tmdb',
-      summary: '一部爆款喜剧'
-    });
-    expect(result.report.pros).toContain('现象级爆款 (50w+人评价)');
-  });
-});
-
-describe('getRecommendationLabel', () => {
-  it('>=85 => 天选好剧', () => {
-    expect(getRecommendationLabel(90).label).toBe('天选好剧 🌟');
-  });
-  it('70-84 => 值得一看', () => {
-    expect(getRecommendationLabel(75).label).toBe('值得一看 👍');
-  });
-  it('50-69 => 剧荒打发', () => {
-    expect(getRecommendationLabel(60).label).toBe('剧荒打发 👀');
-  });
-  it('<50 => 极度劝退', () => {
-    expect(getRecommendationLabel(30).label).toBe('极度劝退 💣');
-  });
-});
-```
-
-### API 客户端测试（可选）
-
-`js/api.js` 中的 API 函数可以通过 mock `fetch` 进行测试：
-
-```javascript
-import { describe, it, expect, vi } from 'vitest';
-import { TmdbAPI, ResourceAPI } from './api.js';
-
-describe('TmdbAPI', () => {
-  it('search 发送正确的请求', async () => {
-    global.fetch = vi.fn(() =>
-      Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ results: [] }),
-      })
-    );
-
-    await TmdbAPI.search('三体');
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/tmdb/search?q=%E4%B8%89%E4%BD%93'),
-      expect.any(Object)
-    );
-  });
-});
-```
 
 ---
 
@@ -354,7 +196,7 @@ Worker 使用 `caches.default` 进行响应缓存。测试时注意观察：
 - 资源搜索使用 `resource-search-v19-cache.local` 命名空间，按查询、TMDB 作品身份、年份和内部登录态指纹隔离。更换或撤销 WPZY Secret 会切换缓存作用域。页面状态与独立分享证据支持跨次重试，部分结果缓存 15 分钟。
 - 资源响应在 miss/hit/refresh 时对浏览器均为 `no-store`，同时检查内部缓存副本仍保留 43200/900 秒；客户端默认也绕过历史 HTTP 缓存，不能只检查显式重试。
 - `tests/wpzy-access.test.js` 覆盖站点 Cookie 白名单、同源与跨提供方跳转、登录失效、回复/VIP 限制、别名归一化、只读路径和账号缓存隔离；测试使用虚构 Cookie，不需要真实登录态
-- 海报使用 `poster-v6-cache.local` 命名空间；成功结果缓存 86400 秒，查询失败不缓存
+- 海报使用 `poster-v7-cache.local` 命名空间；成功结果缓存 86400 秒，查询失败不缓存
 - `tests/review-regressions.test.js` 验证缺失/畸形人物作品、媒体演职员与外部 ID 数据不写入缓存、旧缓存重取及 Wikipedia 首句年份冲突；`test:runtime` 在真实 workerd 中验证这些失败不会阻止上游恢复。
 
 ---
@@ -392,37 +234,7 @@ Worker 使用 `caches.default` 进行响应缓存。测试时注意观察：
 
 ## CI/CD 测试
 
-项目通过 `.github/workflows/ci.yml` 在 `main` 推送和面向 `main` 的 Pull Request 上运行验证：
-
-```yaml
-name: CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-permissions:
-  contents: read
-
-jobs:
-  verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: git diff --exit-code -- css/output.css assets/app.min.js
-      - run: npm run deploy:worker:dry-run
-      - run: npm run test:runtime
-      - uses: browser-actions/setup-chrome@v1
-      - run: npm run test:browser:ci
-```
+项目通过 `.github/workflows/ci.yml` 在 `main` 推送和面向 `main` 的 Pull Request 上运行验证，具体步骤以该文件为准：`verify` 作业在 Node.js 22 / 24 矩阵上执行 `npm ci`、`npm test`，并检查生成的 `css/output.css` 与 `assets/app.min.js` 无差异；Worker 严格打包预检（`npm run deploy:worker:dry-run`）和 Miniflare 原生运行时测试（`npm run test:runtime`）只在 Node.js 22 上执行。独立的 `browser-smoke` 作业不安装 npm 依赖，直接用运行环境预装的 Google Chrome 执行 `npm run test:browser:ci`。
 
 浏览器冒烟脚本会启动隔离的无头 Chrome 和本地静态服务器，覆盖渐进详情、详情重试、资源部分成功恢复、连续搜索取消、海报失败兜底及旧环境定时回退。
 

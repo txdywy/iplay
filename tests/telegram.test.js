@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { TelegramInbox } from '../worker/telegram-inbox.js';
 import { WpzyCacheSession } from '../worker/wpzy-cache.js';
 import worker from '../worker/_worker.js';
@@ -172,6 +173,30 @@ test('a confident title search sends the detail card with poster, score and acti
     assert.ok(data.includes('ao|1001'));
     const urls = photo.body.reply_markup.inline_keyboard.flat().map(entry => entry.url).filter(Boolean);
     assert.deepEqual(urls, ['https://iplay.hackx64.eu.org/?id=106841&type=tv&title=%E7%B9%81%E8%8A%B1']);
+});
+
+test('a confident title search fetches its TMDB detail once while cache writes are pending', async t => {
+    const movie = tmdbDetail({ id: 11, title: '单次详情', release_date: '2020-01-01', poster_path: '/once.jpg' });
+    setup(t, { tmdb: {
+        '/search/multi': { page: 1, total_results: 1, results: [{ ...movie, media_type: 'movie' }] },
+        '/movie/11': movie
+    } });
+    const cache = globalThis.caches.default;
+    const put = cache.put;
+    cache.put = async (key, response) => {
+        await sleep(20);
+        return put(key, response);
+    };
+    const mockedFetch = globalThis.fetch;
+    const tmdbPaths = [];
+    globalThis.fetch = async (url, options) => {
+        const parsed = new URL(String(url));
+        if (parsed.hostname === 'api.themoviedb.org') tmdbPaths.push(parsed.pathname);
+        return mockedFetch(url, options);
+    };
+
+    await deliver(textMessage('单次详情'));
+    assert.equal(tmdbPaths.filter(path => path === '/3/movie/11').length, 1, 'the bot skips the page-only prefetch');
 });
 
 test('ambiguous titles become candidate buttons and a selected candidate opens its card', async t => {
@@ -457,12 +482,18 @@ test('resource pagination on a cold cache offers a rescan without contacting pro
         return Response.json([]);
     } });
     const message = { message_id: 70, text: '资源' };
-    for (const action of ['r', 'rp']) {
-        await deliver(callback(`${action}|tv|106841|0`, { message }));
+    const cases = [
+        ['r|tv|106841|0', /还没有夸克扫描结果，或结果已过期/, ['rf|tv|106841']],
+        // Back from the aggregate list keeps a way back to it.
+        ['r|tv|106841|0|g', /还没有夸克扫描结果，或结果已过期/, ['rf|tv|106841', 'g|tv|106841|0']],
+        ['rp|tv|106841|0', /请重新扫描/, ['rf|tv|106841']]
+    ];
+    for (const [data, text, buttons] of cases) {
+        await deliver(callback(data, { message }));
         const page = sent().at(-1);
         assert.equal(page.method, 'editMessageText');
-        assert.match(page.body.text, /请重新扫描/);
-        assert.deepEqual(allCallbackData(page.body.reply_markup), ['rf|tv|106841']);
+        assert.match(page.body.text, text);
+        assert.deepEqual(allCallbackData(page.body.reply_markup), buttons);
     }
     assert.equal(providerCalls, 0);
 });
@@ -580,6 +611,18 @@ test('the aggregate button lists verified shares with their content, copyable pa
     assert.match(page.body.text + second.body.text, /🔑 提取码：<code>Ab12<\/code>（已核验）/);
     const copied = [page, second].flatMap(call => call.body.reply_markup.inline_keyboard.flat()).filter(entry => entry.copy_text);
     assert.deepEqual(copied.map(entry => entry.copy_text.text), ['Ab12']);
+
+    // Back to Quark links before any Quark scan ran: nothing claims the list
+    // expired, and the verified shares stay one tap away.
+    assert.ok(allCallbackData(second.body.reply_markup).includes('r|tv|106841|0|g'));
+    await deliver(callback('r|tv|106841|0|g', { message: { message_id: 55, text: second.body.text } }));
+    const back = sent().at(-1);
+    assert.equal(back.body.message_id, 55);
+    assert.match(back.body.text, /还没有夸克扫描结果/);
+    assert.deepEqual(allCallbackData(back.body.reply_markup), ['rf|tv|106841', 'g|tv|106841|0']);
+    await deliver(callback('g|tv|106841|0', { message: { message_id: 55, text: back.body.text } }));
+    assert.equal(sent().at(-1).body.message_id, 55);
+    assert.match(sent().at(-1).body.text, /标题匹配 8 条，通过核验 7 条/);
 });
 
 test('a passcode that Quark accepts is shown as verified and can be copied', () => {
@@ -620,6 +663,7 @@ test('an empty or unavailable aggregate search says so and can be retried', asyn
     await deliver(callback('go|tv|106841'));
     const failure = sent().at(-1);
     assert.match(failure.body.text, /聚合搜索失败/);
+    // No aggregate list exists after a failure, so its back press offers none.
     assert.deepEqual(allCallbackData(failure.body.reply_markup), ['gf|tv|106841', 'r|tv|106841|0']);
 
     // Paging an expired result asks for a new search instead of running one.
@@ -661,6 +705,7 @@ function alarmStorage(t) {
         transactionSync(run) { return run(); },
         async getAlarm() { return alarm; },
         async setAlarm(when) { alarm = when; },
+        async deleteAlarm() { alarm = null; },
         trigger() { alarm = null; }
     };
 }
@@ -723,7 +768,7 @@ test('a possibly delivered Telegram send is never repeated automatically', async
     storage.trigger();
     await inbox.alarm();
     assert.equal(sent().length, 1);
-    assert.ok(await storage.getAlarm() - now > 24 * 60 * 60_000, 'only dedupe cleanup remains; no retry for a possibly delivered send');
+    assert.equal(await storage.getAlarm(), null, 'no retry for a possibly delivered send, and no wake just to drop the dedupe marker');
     assert.equal((await (await deliver(update, env)).json()).duplicate, true);
     assert.equal(sent().length, 1);
 });
@@ -766,7 +811,7 @@ test('durable search waits for Telegram retry_after and sends the original answe
     assert.equal(sent().length, 2);
     assert.equal(sent()[1].body.text, sent()[0].body.text);
     assert.doesNotMatch(sent()[1].body.text, /搜索失败/);
-    assert.ok(await storage.getAlarm() - now > 24 * 60 * 60_000, 'only the finished row cleanup remains');
+    assert.equal(await storage.getAlarm(), null, 'a finished row does not wake the object again');
 });
 
 test('aggregate waiting results are not represented as inaccessible and retry failed sources incrementally', () => {
@@ -776,4 +821,77 @@ test('aggregate waiting results are not represented as inaccessible and retry fa
     assert.doesNotMatch(waiting.text, /都无法访问/);
     const partial = buildAggregatePage(detail, { results: [], meta: { providers: { pansousuo: { status: 'failed' } } } }, 0);
     assert.ok(allCallbackData(partial.markup).includes('gc|tv|106841'));
+});
+
+test('a button whose work fails in the durable inbox reports the error at once instead of retrying silently', async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const { telegram, sent } = setup(t);
+    const storage = alarmStorage(t);
+    const inbox = new TelegramInbox({ storage, waitUntil() {} }, ENV);
+    const binding = { getByName: () => ({ fetch: (url, options) => inbox.fetch(new Request(url, options)) }) };
+    const env = { ...ENV, TELEGRAM_INBOX: binding, ENVIRONMENT: 'production' };
+    // TMDB answers 404 for this title; an invalid media type fails before any lookup.
+    for (const data of ['d|movie|999999|', 'd|xxx|1|']) {
+        const before = sent().length;
+        const answers = telegram.filter(call => call.method === 'answerCallbackQuery').length;
+        assert.equal((await deliver(callback(data), env)).status, 200);
+        now = await storage.getAlarm();
+        storage.trigger();
+        await inbox.alarm();
+        const replies = sent().slice(before);
+        assert.equal(replies.length, 1, data);
+        assert.match(replies[0].body.text, /😵 操作失败/);
+        assert.equal(telegram.filter(call => call.method === 'answerCallbackQuery').length - answers, 1, 'the query is answered once');
+        assert.equal(await storage.getAlarm(), null, 'nothing is left to retry');
+    }
+});
+
+test('updates the bot never answers are acknowledged without entering the inbox', async t => {
+    const { sent } = setup(t);
+    const enqueued = [];
+    const binding = { getByName: () => ({ fetch: async (url, options) => {
+        enqueued.push(JSON.parse(options.body).update_id);
+        return Response.json({ ok: true, duplicate: false });
+    } }) };
+    const env = { ...ENV, TELEGRAM_INBOX: binding, ENVIRONMENT: 'production' };
+    const group = { id: -1001, type: 'supergroup' };
+    const groupMessage = (fields, from = { id: 42 }) => ({ update_id: nextUpdateId++, message: { message_id: 9, chat: group, from, ...fields } });
+    const ignored = [
+        groupMessage({ text: '哈哈 好的' }),
+        groupMessage({ text: '/ban someone' }),
+        groupMessage({ new_chat_members: [{ id: 7 }] }),
+        groupMessage({ pinned_message: { message_id: 3 } }),
+        groupMessage({ text: '/search 繁花' }, { id: 99, is_bot: true }),
+        { update_id: nextUpdateId++, message: { message_id: 4, text: '繁花', chat: { id: 42, type: 'private' }, from: { id: 99, is_bot: true } } }
+    ];
+    for (const update of ignored) {
+        const response = await deliver(update, env);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { ok: true, ignored: true });
+    }
+    assert.deepEqual(enqueued, []);
+
+    // A command addressed by name still reaches the inbox; the name is
+    // checked against getMe when the update is processed.
+    const actionable = [
+        groupMessage({ text: '/search@iplay_test_bot 繁花' }),
+        groupMessage({ text: '/a 胡歌' }),
+        textMessage('繁花'),
+        { update_id: nextUpdateId++, message: { message_id: 5, photo: [{}], chat: { id: 42, type: 'private' }, from: { id: 42 } } },
+        callback('r|tv|106841|0')
+    ];
+    for (const update of actionable) assert.equal((await deliver(update, env)).status, 200);
+    assert.deepEqual(enqueued, actionable.map(update => update.update_id));
+    assert.equal(sent().length, 0, 'nothing is processed outside the inbox');
+});
+
+test('a group command addressed to this bot by name is answered', async t => {
+    const { sent } = setup(t, { tmdb: {
+        '/search/multi': { page: 1, total_results: 1, results: [{ ...FANHUA, media_type: 'tv' }] }
+    } });
+    await deliver(textMessage('/search@iplay_test_bot 繁花', { chatType: 'group' }));
+    const replies = sent().filter(call => call.method !== 'getMe');
+    assert.ok(replies.length > 0);
+    assert.equal(replies[0].body.reply_parameters.message_id, 1);
 });

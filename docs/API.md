@@ -145,7 +145,7 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/search?q=流浪地球"
 
 **预取的后续响应：** Worker 按前端的路由规则预测页面的下一个 TMDB 请求，并把该请求的完整响应附在顶层 `prefetched` 中，省去一次浏览器往返：
 
-- 前端会直接打开的标题（最佳结果 `matchConfidence: "high"`，且与第二名分差不小于 `0.08`）附带 `prefetched.detail: { id, type, data }`。`data` 与 `GET /api/tmdb/detail?id={id}&type={type}` 的响应相同。
+- 前端会直接打开的标题（最佳结果 `matchConfidence: "high"`，且与第二名分差不小于 `0.08`）附带 `prefetched.detail: { id, type, data }`。`data` 与 `GET /api/tmdb/detail?id={id}&type={type}` 的响应相同。剧集的分季搜索（`searchMeta.season` 为 N）在 TMDB 列出该季时另带 `season: N`，`data` 即 `&season=N` 详情请求的响应；该季不存在时不附带详情，页面自行请求详情（见下文 `season` 参数：Worker 会先向 TMDB 复核新季，仍不存在时返回 `season_not_found`）。
 - 没有可靠标题（无结果、`matchScore < 0.72`，或存在 `exactPerson` 而片名不是精确匹配）时附带 `prefetched.person: { query, data }`。`data` 与 `GET /api/tmdb/person?q={query}`（默认分页）的响应相同，包括同名人物的 `personCandidates`。
 - 需要用户确认候选时不预取。Worker 在搜索截止时间内最多额外等待 1.5 秒；更慢的查找在响应后继续执行以写入边缘缓存。失败、降级或上游要求停止（401/403/429/503/504）时不附带该字段。
 
@@ -229,7 +229,7 @@ GET /api/tmdb/detail?id={id}&type={type}&season={season}
 |------|------|------|------|
 | `id` | number | 是 | TMDB 媒体 ID |
 | `type` | string | 否 | 指定类型：`movie` 或 `tv`；指定后不会跨类型回退（两种 ID 属于不同命名空间）；未指定时才尝试两种类型 |
-| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。作品存在但季号不存在时返回 `404` 和 `code: "season_not_found"`，参数无效或用于电影时返回 `400` |
+| `season` | number | 否 | 请求指定的电视剧季号（1–99）；只适用于 `type=tv`。作品存在但季号不存在时返回 `404` 和 `code: "season_not_found"`，参数无效或用于电影时返回 `400`。Worker 缓存的季列表最多保留一天；季号比其中最新一季大 1–2 时，先绕过缓存向 TMDB 重新确认一次；复核后仍不存在的季号在一小时内不再重复复核，更大的季号直接返回 `404` |
 
 **Example Request：**
 
@@ -428,9 +428,9 @@ curl "https://iplayw.hackx64.eu.org/api/resource?q=流浪地球&id=550988&type=m
 }
 ```
 
-`resources`、`wpzysResources` 和 `zuidouyinResources` 分别保存 By669、WPZY 和醉都音搜索结果。同一标题的转帖在选择详情页时排在不同标题之后，避免占用扫描名额。这些来源的帖子标题都必须在片名边界处包含所选作品名：片名前后须是标点、空白、年份或常见发布词（如「电视剧」「全39集」「国语」「年番」），因此搜索「狂飙」不会返回《公路狂飙》《F1：狂飙飞车》，「流浪地球2」也不会作为「流浪地球」的结果。WPZY 关键词高亮插入的空格在匹配时忽略。提供 `id` 与 `type` 时，Worker 并行读取该作品的 TMDB 原名及中国大陆、港台、新加坡、美英地区别名（最多 8 个，3 秒上限，结果缓存），标题含任一名称即视为匹配，例如「哪吒之魔童闹海」也接受「哪吒2」「哪吒之魔童鬧海」「Ne Zha 2」；少于 4 个字母的拉丁别名不参与匹配。名称内部的标点与空格差异（「哈利·波特」/「哈利波特」）不影响匹配。Worker 并行查询各来源，再轮流从各来源选择详情页，将去重后的分享汇总到 `quarkUrls`。需要额外请求的 By669 和 WPZY 详情页合计最多 12 个。醉都音通过公开 WordPress 接口一次读取最多四篇文章及正文，这些文章不占详情页名额，扫描预算耗尽时也保留其证据。帖子标题匹配时使用整篇正文；仅 h2–h6 小标题匹配时（小标题内可含 `<strong>` 等内联标签），只提取从该小标题到下一个同级或更高级小标题之间的分享，避免合集中的其他作品混入。来源状态见 `resourceMeta.providers.zuidouyin`。Telegram 频道启用时返回 `quarkChannelResources`。个别频道失败时，`resourceMeta.failedChannels` 返回频道名，保留这些频道原有的有效快照，并标记为部分结果。
+`resources`、`wpzysResources` 和 `zuidouyinResources` 分别保存 By669、WPZY 和醉都音搜索结果。同一标题的转帖在选择详情页时排在不同标题之后，避免占用扫描名额。这些来源的帖子标题都必须在片名边界处包含所选作品名：片名前后须是标点、空白、年份或常见发布词（如「电视剧」「全39集」「国语」「年番」），因此搜索「狂飙」不会返回《公路狂飙》《F1：狂飙飞车》，「流浪地球2」也不会作为「流浪地球」的结果。WPZY 关键词高亮插入的空格在匹配时忽略。提供 `id` 与 `type` 时，Worker 并行读取该作品的 TMDB 原名及中国大陆、港台、新加坡、美英地区别名（最多 8 个，3 秒上限，结果缓存），标题含任一名称即视为匹配，例如「哪吒之魔童闹海」也接受「哪吒2」「哪吒之魔童鬧海」「Ne Zha 2」；少于 4 个字母的拉丁别名不参与匹配。名称内部的标点与空格差异（「哈利·波特」/「哈利波特」）不影响匹配。Worker 并行查询各来源，再轮流从各来源选择详情页，将去重后的分享汇总到 `quarkUrls`。需要额外请求的 By669 和 WPZY 详情页合计最多 12 个。By669 搜索响应已附带每帖首楼正文，没有回复的帖子直接使用该正文、不再请求详情页，但仍计入这 12 个名额。醉都音通过公开 WordPress 接口一次读取最多四篇文章及正文，这些文章不占详情页名额，扫描预算耗尽时也保留其证据。帖子标题匹配时使用整篇正文；仅 h2–h6 小标题匹配时（小标题内可含 `<strong>` 等内联标签），只提取从该小标题到下一个同级或更高级小标题之间的分享，避免合集中的其他作品混入。来源状态见 `resourceMeta.providers.zuidouyin`。Telegram 频道启用时返回 `quarkChannelResources`。个别频道失败时，`resourceMeta.failedChannels` 返回频道名，保留这些频道原有的有效快照，并标记为部分结果。
 
-详情页最多并发 6 个请求，连接空闲后立即调度下一页。每页最多采样 25 个新分享，整次请求最多返回 100 个链接。已进入全局结果的分享如果也出现在其他选中页，仍会合并密码证据并记录在页级快照中。约 15 秒总预算耗尽后停止启动新请求，保留已开始页面的证据。
+详情页最多并发 6 个请求，连接空闲后立即调度下一页。By669、醉都音和频道搜索完成后，无论 WPZY 返回什么都会入选的前 6 个 By669 帖子即开始请求详情页，不等待较慢的 WPZY 搜索；WPZY 搜索未完成时占用其中一个连接，因此提前开始的详情页不会让同时打开的上游连接超过 6 个。每页最多采样 25 个新分享，整次请求最多返回 100 个链接。已进入全局结果的分享如果也出现在其他选中页，仍会合并密码证据并记录在页级快照中。约 15 秒总预算耗尽后停止启动新请求，保留已开始页面的证据。
 
 任一来源或选中详情页失败时，响应通过 `partial: true` 和 `resourceMeta` 报告进度。超过详情页上限的帖子标记为 `unattempted`，前端保留原帖入口。所有来源暂时不可用且没有缓存时返回 `502`。明确的 WPZY 登录失效随部分结果报告。
 
@@ -492,9 +492,9 @@ GET /api/resource/aggregate?q={query}&id={id}&type={movie|tv}&year={year}&refres
 
 统计中，`meta.available` 只计可访问的分享，`meta.passcodeRequired` 单列缺少可用提取码的分享。`meta.verified` 保留历史口径，包含这两类；`unknown` 为检查无结论，`unchecked` 为尚未检查。
 
-盘搜索的分享来源标为 `index:pansousuo`。`meta.providers` 分别提供候选数和 `ok`、`failed` 或 `cooldown` 状态。成功结果缓存 10 分钟，单个来源失败、候选过少或有 `unknown`、`unchecked`、`contentPending` 时缓存 2 分钟。`resume=1` 从仍未核验的分享继续，并保留已有结论；首次搜索有聚合源失败时，续查只重试失败来源，并继续核验其他来源的剩余分享。续查不会延长结论的有效期：缓存最长到首次搜索后 10 分钟。没有剩余工作时直接返回已缓存的结果。机器人对夸克的请求上限为 22 次，给 Telegram 自身的调用留出余量。`refresh=1` 重新查询聚合源，单个分享的核验结果仍缓存 5 分钟。设置 `PANSOU_API_URL=off` 可关闭 PanSou，`PANSOUSUO_SEARCH=1` 启用盘搜索，`AGGREGATE_SEARCH=0` 关闭整个模块。使用资源限流器，但按 `aggregate` 单独计数：每个 IP 每分钟最多 10 次聚合搜索，与 `/api/resource` 的 10 次资源扫描互不占用。同一聚合源在 90 秒内有两个不同查询失败后暂缓访问，每个失败关键词独立到期。所有源都在冷却期时，非 `refresh` 请求返回 `503`（`Retry-After: 60`），避免每个访客都等待超时；整体期限 28 秒（机器人为 20 秒），对夸克的每一步检查都受这个期限约束。有 `unknown` 结果时，`meta.checkFailures` 按原因计数（如 `timeout`、`http_429`、`code_<夸克代码>`、`budget`、`deadline`、`subrequest_limit`、`network`），只含这些固定词，便于判断是夸克变慢、被限流还是 Worker 自身的上限。正式环境用 `AGGREGATE_SNAPSHOT` Durable Object 原子保存结果，拒绝旧发布或基于过期快照的续查覆盖更新结果。聚合检查对夸克最多 32 次请求（约 16 个分享），不读写单个分享的缓存（整个聚合结果已缓存）；平台请求数到达上限时立即停止，剩余候选计入 `unchecked` 而不是 `unknown`。
+盘搜索的分享来源标为 `index:pansousuo`。`meta.providers` 分别提供候选数和 `ok`、`failed` 或 `cooldown` 状态。成功结果缓存 10 分钟，单个来源失败、候选过少、有 `unknown`，或夸克请求额度还没用完就留下 `unchecked`、`contentPending`（例如到达整体期限）时缓存 2 分钟。只因额度用完而留下的分享，新的搜索也会同样留下，因此结果仍缓存 10 分钟，由 `resume=1` 继续核验。`resume=1` 从仍未核验的分享继续，并保留已有结论；首次搜索有聚合源失败时，续查只重试失败来源，并继续核验其他来源的剩余分享。续查不会延长结论的有效期：缓存最长到首次搜索后 10 分钟。没有剩余工作时直接返回已缓存的结果。机器人对夸克的请求上限为 22 次，给 Telegram 自身的调用留出余量。`refresh=1` 重新查询聚合源，单个分享的核验结果仍缓存 5 分钟。设置 `PANSOU_API_URL=off` 可关闭 PanSou，`PANSOUSUO_SEARCH=1` 启用盘搜索，`AGGREGATE_SEARCH=0` 关闭整个模块。使用资源限流器，但按 `aggregate` 单独计数：每个 IP 每分钟最多 10 次聚合搜索，与 `/api/resource` 的 10 次资源扫描互不占用。同一聚合源在 90 秒内有两个不同查询失败后暂缓访问，每个失败关键词独立到期。所有源都在冷却期时，非 `refresh` 请求返回 `503`（`Retry-After: 60`），避免每个访客都等待超时；整体期限 28 秒（机器人为 20 秒），对夸克的每一步检查都受这个期限约束。有 `unknown` 结果时，`meta.checkFailures` 按原因计数（如 `timeout`、`http_429`、`code_<夸克代码>`、`budget`、`deadline`、`subrequest_limit`、`network`），只含这些固定词，便于判断是夸克变慢、被限流还是 Worker 自身的上限。正式环境用 `AGGREGATE_SNAPSHOT` Durable Object 原子保存结果，拒绝旧发布或基于过期快照的续查覆盖更新结果。快照过期且 2 分钟内没有新的搜索开始后，对象删除自身存储（只被读取过的对象也一样）；重建后的计数从当前时间起算，删除前领取的发布序号不会再被接受。聚合检查对夸克最多 32 次请求（约 16 个分享），不读写单个分享的缓存（整个聚合结果已缓存）；平台请求数到达上限时立即停止，剩余候选计入 `unchecked` 而不是 `unknown`。
 
-`/api/resource/quark-status` POST 正文的 `passcodes` 只用于确认页面上列出的提取码：同一分享由 `QUARK_PASSCODE_ATTEMPTS` Durable Object 统一预留尝试额度。一小时内最多保留两次正在处理或已被拒绝的尝试；没有得到夸克答复（超时、故障）的尝试只保留 10 分钟，提取码正确或分享另有结论时立即归还。夸克对某个提取码的结论（按哈希）记住 1 小时：已被拒绝的提取码直接返回 `passcodeMismatch`，不再提交，也不占额度；已验证可用的提取码不受次数上限限制，随时可以再次确认。额度用尽时返回 `passcodeRequired`。带有效 `proof` 的提取码（Worker 自己从页面或索引读到的）和聚合搜索在服务端核验的提取码，使用另一份每小时 4 次的额度，任何人提交的随意提取码都占不到这份额度，因此无法再把列出的提取码核验锁住一小时。目录没有读完时，状态接口的 `contentPending` 列出待确认的分享 ID，聚合接口在相应结果与摘要中报告待确认状态。
+`/api/resource/quark-status` POST 正文的 `passcodes` 只用于确认页面上列出的提取码：同一分享由 `QUARK_PASSCODE_ATTEMPTS` Durable Object 统一预留尝试额度。一小时内最多保留两次正在处理或已被拒绝的尝试；没有得到夸克答复（超时、故障）的尝试只保留 10 分钟，提取码正确或分享另有结论时立即归还。夸克对某个提取码的结论（按哈希）记住 1 小时：已被拒绝的提取码直接返回 `passcodeMismatch`，不再提交，也不占额度；在首次拒绝记下之前同时提交同一个错误提取码的多个请求，合计只占一次额度；已验证可用的提取码不受次数上限限制，随时可以再次确认。额度用尽时返回 `passcodeRequired`。带有效 `proof` 的提取码（Worker 自己从页面或索引读到的）和聚合搜索在服务端核验的提取码，使用另一份每小时 4 次的额度，任何人提交的随意提取码都占不到这份额度，因此无法再把列出的提取码核验锁住一小时。这些记录全部过期后，该分享的协调对象删除自身存储。目录没有读完时，状态接口的 `contentPending` 列出待确认的分享 ID，聚合接口在相应结果与摘要中报告待确认状态。
 
 ---
 
@@ -564,7 +564,7 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 
 | 接口 | Worker 内部缓存时长 | 缓存键 |
 |------|----------|--------|
-| `/api/tmdb/search` | 24h | TMDB 原始请求 URL |
+| `/api/tmdb/search` | 24h；空搜索结果与空 IMDb `/find` 结果 1h | TMDB 原始请求 URL |
 | `/api/tmdb/person` | 24h | TMDB 人物搜索与 combined credits 请求 URL |
 | `/api/tmdb/detail` | 24h | TMDB 原始请求 URL |
 | `/api/douban/search` | 24h；空结果 1h | `douban-search-cache.local/?q={query}` |
@@ -573,11 +573,11 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 | `/api/poster` | 成功结果 24h；查询失败不缓存 | 有 TMDB 身份时 `poster-v7-cache.local/?id={id}&type={type}&imdb={imdb}`，否则 `poster-v7-cache.local/?title={title}&year={year}` |
 | `/api/wiki/zh` | 24h | `wiki-zh-v9-cache.local/?q={query}&type={type}&year={year}&id={id}` |
 
-> 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
+> 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。TMDB 作品详情与人物条目只缓存规范化时读取的部分（前 8 位演员、导演与编剧类职务、人物的出演作品），旧的完整条目仍可直接使用。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
 
 详情页即使返回 HTTP 200，只要是维护、临时不可用或频率限制状态页，也会计为失败页、保留来源入口、返回部分完成并仅在 Worker 内缓存 15 分钟。普通帖子正文讨论这些问题不会被误判。缓存命名空间带版本号（当前为资源 v19、海报 v7、Wiki v9），匹配规则变化时递增，以排除旧规则产生的条目。
 
-Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只刷新 `CRON_REFRESH_TITLES`（逗号分隔，最多 20 个）中配置的标题，绕过旧缓存重新写入 TMDB 搜索和详情缓存；未配置时不发起任何请求。
+Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只刷新 `CRON_REFRESH_TITLES`（逗号分隔，最多 12 个，超出部分忽略并记录警告）中配置的标题，绕过旧缓存重新写入 TMDB 搜索和详情缓存；任一标题的搜索或详情刷新失败时，本次运行在 Cron 事件中记为失败；未配置时不发起任何请求。
 
 ---
 
@@ -589,7 +589,7 @@ Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只�
 
 `js/main.js` 先检查影视标题，仅在没有可靠标题匹配时查询演员；若 `searchMeta.exactPerson` 存在而最佳片名不是精确匹配（`matchedBy` 不以 `-exact` 结尾且不是 `external-id`），包含姓名的纪录片或合集不算可靠匹配，前端改为查询演员，演员不可用时仍回到这些影视候选。精确片名与演员同名时仍打开影视。命中高置信度演员时按电视剧 / 电影分组展示出演作品；影视查询则使用 `js/match.js` 对 Worker 返回的候选进行二次判断，高置信度且分数明显领先的结果会直接加载详情，中低置信度或分数接近的结果会先展示最多 6 个候选，让用户确认标题、年份和媒体类型。详情页的 TMDB 演员名以按钮形式复用演员搜索。
 
-搜索结果会先于详情接口出现，详情接口失败时页面会保留 TMDB 搜索候选中的基础信息，并在结果顶部显示“重试详情”；现代浏览器中的资源聚合默认延后到资源区接近视口或用户主动点击后执行，不支持 IntersectionObserver 的旧环境才使用空闲回调或定时回退。资源接口返回部分成功时，三个资源列表会保留可用内容，并显示“重试补全资源”；完全失败时三个资源列表各自显示可重试状态。资源列表首屏最多渲染 6 项，用户可展开到接口返回上限，减少移动端首屏高度和无效 DOM。
+搜索结果会先于详情接口出现，详情接口失败时页面会保留 TMDB 搜索候选中的基础信息，并在结果顶部显示“重试详情”；详情显示后资源扫描立即开始，不再等待资源区进入视口。资源接口返回部分成功时，三个资源列表会保留可用内容，并显示“重试补全资源”；完全失败时三个资源列表各自显示可重试状态。资源列表首屏最多渲染 6 项，用户可展开到接口返回上限，减少移动端首屏高度和无效 DOM。
 
 同一作品的详情重试保留已加载的简介、海报和豆瓣评分；确认的片名、类型、年份或 IMDb ID 变化时，会清除不再匹配的补充数据。豆瓣和 Wikipedia 查询等待详情完成后使用确认的身份。
 

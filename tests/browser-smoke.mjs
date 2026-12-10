@@ -91,6 +91,14 @@ async function waitFor(expression, timeoutMs = 5000) {
     throw new Error(`Timed out waiting for: ${expression}; browser exceptions: ${JSON.stringify(browserExceptions)}`);
 }
 
+// Scroll-driven animations (the section reveal uses animation-timeline:
+// view()) refresh only on a rendering update. After a scroll, wait two frames
+// before measuring positions so geometry is not read against a stale reveal
+// transform from before the scroll.
+function nextFrames() {
+    return evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true });
+}
+
 await command('Page.enable');
 await command('Runtime.enable');
 await command('Network.enable');
@@ -143,9 +151,6 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
             writeText: async text => { window.__smoke.copied = text; }
         } });
-        window.requestIdleCallback = undefined;
-        window.cancelIdleCallback = undefined;
-        if (new URL(location.href).searchParams.has('fallback')) window.IntersectionObserver = undefined;
         // Read test modes at load: the page may rewrite its address (?q=) later.
         window.__smoke.actorRetry = new URL(location.href).searchParams.has('actor-retry');
         window.fetch = async (rawUrl, options = {}) => {
@@ -170,7 +175,6 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                     'Test Movie': 100,
                     'Slow Movie': 101,
                     'Fresh Movie': 102,
-                    'Fallback Movie': 103,
                     'No IMDb Movie': 104,
                     'Broken Poster Movie': 105,
                     'Progressive Movie': 106,
@@ -442,7 +446,6 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                     100: 'Test Movie',
                     101: 'Slow Movie',
                     102: 'Fresh Movie',
-                    103: 'Fallback Movie',
                     104: 'No IMDb Movie',
                     105: 'Broken Poster Movie',
                     106: 'Progressive Movie',
@@ -538,6 +541,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 aggregateCalls.push(url.search);
                 const mode = window.__smoke.aggregateMode;
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
+                if (mode === 'held') await new Promise(resolve => { window.__smoke.releaseAggregate = resolve; });
                 if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
                     || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
                 if (mode === 'pending') return json({ enabled: true, results: [], meta: { found: 8, matched: 3, unchecked: 3 } });
@@ -958,7 +962,7 @@ async function runHeroArtworkFlow() {
             await waitFor(thumbnail
                 ? "performance.getEntriesByType('resource').some(entry => entry.name.includes('/w92/audit-actor-hero-poster.jpg'))"
                 : "document.querySelector('#showCover').currentSrc.includes('audit-actor-hero-poster') && document.querySelector('#showCover').complete");
-            await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true });
+            await nextFrames();
             assert.equal(await evaluate(houseTint), true, 'late artwork must not tint the home page');
             assert.equal(thumbnailsSince(before), Number(thumbnail), 'the home page must not start sampling a late poster');
         } finally {
@@ -1089,7 +1093,7 @@ async function runPreferencePanelFlow() {
     })()`);
     assert.equal(state.count, 10);
     // The toast must slide into the viewport (Tailwind 4 uses the translate property).
-    await new Promise(resolve => setTimeout(resolve, 450));
+    await waitFor("getComputedStyle(document.getElementById('toast')).opacity === '1' && document.getElementById('toast').getBoundingClientRect().bottom <= innerHeight");
     const toast = await evaluate(`(() => {
         const toast = document.getElementById('toast');
         const rect = toast.getBoundingClientRect();
@@ -1105,18 +1109,18 @@ async function runPreferencePanelFlow() {
     assert.ok(state.csp);
 }
 
-async function runObserverFlow() {
+async function runImmediateResourceScanFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Test Movie');
     await assertSearchReady('Test Movie');
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(await evaluate("getComputedStyle(document.querySelector('#doubanBackupBox')).display"), 'none');
-    assert.equal(await evaluate('window.__smoke.resourceCalls'), 0, 'resources should stay deferred before entering the viewport');
+    // The scan starts once the details are shown, with no viewport or timer
+    // gate: the old 800 ms auto-start could not meet this bound.
+    await waitFor('window.__smoke.resourceCalls === 1', 300);
 
     await evaluate("document.querySelector('#jumpToResources').click()");
     assert.equal(await evaluate("document.activeElement.id"), 'resourcesSection');
-    await waitFor('window.__smoke.resourceCalls === 1');
     await waitFor("document.querySelector('#resourcesSection .link-list button')?.textContent.includes('重试资源扫描')");
     assert.match(await evaluate('document.querySelector("#resourcesStatus")?.textContent || ""'), /失败/);
 
@@ -1143,7 +1147,6 @@ async function runObserverFlow() {
 
 async function runStaleSearchFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Slow Movie');
     await new Promise(resolve => setTimeout(resolve, 25));
     await search('Fresh Movie');
@@ -1178,7 +1181,6 @@ async function runWpzyAccessFlow(mode) {
 
 async function runStaleActorSearchFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Slow Actor');
     await new Promise(resolve => setTimeout(resolve, 25));
     await search('Fresh Movie');
@@ -1190,7 +1192,6 @@ async function runStaleActorSearchFlow() {
 
 async function runEmptyActorFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Empty Actor');
     await waitFor("document.querySelector('#actorResultsTitle')?.textContent === 'Empty Actor'");
     assert.equal(await evaluate("document.querySelectorAll('#actorCreditList button[data-media-id]').length"), 0);
@@ -1199,7 +1200,6 @@ async function runEmptyActorFlow() {
 
 async function runProgressiveFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Progressive Movie');
     await assertSearchReady('Progressive Movie');
     assert.equal(await evaluate('document.querySelector("#loadingState")?.classList.contains("hidden")'), true);
@@ -1210,7 +1210,6 @@ async function runProgressiveFlow() {
 
 async function runDetailRetryFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Retry Detail Movie');
     await assertSearchReady('Retry Detail Movie');
     await waitFor("document.querySelector('#dataNotice button')?.textContent.includes('重试详情')");
@@ -1343,7 +1342,6 @@ async function runActorResponsivePosterFlow() {
 
 async function runBrokenPosterFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Broken Poster Movie');
     await assertSearchReady('Broken Poster Movie');
     await evaluate("document.querySelector('#showCover')?.dispatchEvent(new Event('error'))");
@@ -1375,7 +1373,6 @@ async function runExhaustedPosterFlow() {
 
 async function runUnsafePosterFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Unsafe Poster Movie');
     await assertSearchReady('Unsafe Poster Movie');
     assert.equal(
@@ -1383,15 +1380,6 @@ async function runUnsafePosterFlow() {
         false,
         'unsafe poster URLs must never reach the image element'
     );
-}
-
-async function runTimerFallbackFlow() {
-    await command('Page.navigate', { url: `${baseUrl}?fallback=1` });
-    await new Promise(resolve => setTimeout(resolve, 250));
-    await search('Fallback Movie');
-    await assertSearchReady('Fallback Movie');
-    await new Promise(resolve => setTimeout(resolve, 1450));
-    assert.equal(await evaluate('window.__smoke.resourceCalls'), 1, 'old browsers should use the bounded timer fallback');
 }
 
 async function runActorFlow() {
@@ -1518,7 +1506,6 @@ async function runPrefetchedFollowUpFlow() {
 
 async function runActorCandidateFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Ambiguous Actor');
     await waitFor("document.querySelector('#actorCandidatePicker:not(.hidden)')");
     assert.equal(await evaluate("document.querySelectorAll('#actorCandidateList button[data-person-id]').length"), 2);
@@ -1563,10 +1550,10 @@ async function runTypingDuringSearchFlow() {
 // The aggregate module loads beside the forum scan: verified shares with what
 // is inside, the ones already listed above removed, and its own retry.
 async function runAggregateModuleFlow() {
-    const open = async (mode, title) => {
+    const open = async (mode, title, resourceMode = 'large') => {
         await command('Page.navigate', { url: baseUrl });
         await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
-        await evaluate(`window.__smoke.resourceMode = 'large'; window.__smoke.aggregateMode = ${JSON.stringify(mode)}; window.__smoke.aggregateCalls = []`);
+        await evaluate(`window.__smoke.resourceMode = ${JSON.stringify(resourceMode)}; window.__smoke.aggregateMode = ${JSON.stringify(mode)}; window.__smoke.aggregateCalls = []`);
         await search(title);
         await assertSearchReady(title);
         await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
@@ -1593,6 +1580,26 @@ async function runAggregateModuleFlow() {
     assert.equal(await evaluate("document.getElementById('aggregateList').closest('#resourcesSection') !== null"), true);
     await evaluate("document.querySelector('#aggregateList .link-item:nth-child(2) .link-copy').click()");
     await waitFor("window.__smoke.copied === 'Qx9z'");
+
+    // A star change rebuilds the aggregate list once, not once per pass, and
+    // keeps the pressed star focused.
+    await waitFor("document.querySelector('#resourcesStatus').getAttribute('aria-busy') === 'false'");
+    await evaluate(`(() => {
+        const list = document.getElementById('aggregateList');
+        const batches = window.__smoke.aggregateRowBatches = [];
+        window.__smoke.aggregateRowObserver = new MutationObserver(records => {
+            batches.push(records.reduce((count, record) => count + [...record.addedNodes].filter(node => node.nodeName === 'LI').length, 0));
+        });
+        window.__smoke.aggregateRowObserver.observe(list, { childList: true });
+        const star = list.querySelector('.link-item:nth-child(3) .link-star');
+        star.focus();
+        star.click();
+    })()`);
+    await waitFor("window.__smoke.aggregateRowBatches.length > 0 && document.activeElement?.matches('#aggregateList .link-star[aria-pressed=\"true\"]')");
+    await evaluate('window.__smoke.aggregateRowObserver.disconnect()');
+    assert.equal(await evaluate('window.__smoke.aggregateRowBatches[0]'), 3, 'a star change must render the aggregate rows once');
+    await evaluate("document.activeElement.click()");
+    await waitFor("document.querySelector('#aggregateList .link-star[aria-pressed=\"true\"]') === null");
 
     // Opening a result counts in the shared filter bar.
     assert.match(await evaluate("document.getElementById('resourceOpenedSummary').textContent"), /^已打开 0 \/ \d+$/u);
@@ -1632,6 +1639,23 @@ async function runAggregateModuleFlow() {
         'the forum scan is unaffected by an unavailable aggregate source');
     await evaluate("document.querySelector('#aggregateList button').click()");
     await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 3");
+
+    // A scan retry while the aggregate search is still running waits for that
+    // answer instead of starting the same search again.
+    await open('held', 'Test Movie', 'alternating');
+    await waitFor("window.__smoke.releaseAggregate && window.__smoke.resourceCalls === 1 && document.querySelector('#resourcesNotice button')");
+    await evaluate("document.querySelector('#resourcesNotice button').click()");
+    await waitFor("window.__smoke.resourceCalls === 2 && document.querySelector('#resourcesStatus').getAttribute('aria-busy') === 'false'");
+    assert.equal(await evaluate('window.__smoke.aggregateCalls.length'), 1, 'a scan retry reuses the aggregate request in flight');
+    await evaluate('window.__smoke.releaseAggregate()');
+    await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 4");
+    assert.equal(await evaluate('window.__smoke.aggregateCalls.length'), 1);
+
+    // After the aggregate search failed, a scan retry asks it again.
+    await open('error-then-ok', 'Test Movie', 'alternating');
+    await waitFor("document.querySelector('#aggregateList')?.textContent.includes('聚合搜索暂时不可用') && document.querySelector('#resourcesNotice button')");
+    await evaluate("document.querySelector('#resourcesNotice button').click()");
+    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelectorAll('#aggregateList .link-item').length === 4");
 
     await open('duplicates', 'Test Movie');
     await waitFor("document.querySelector('#aggregateList')?.textContent.includes('都已在上方其他来源中')");
@@ -1706,7 +1730,6 @@ async function runDeepLinkFlow() {
     assert.equal(await evaluate("document.querySelector('#searchInput').value"), 'Canonical Movie');
     await evaluate("document.querySelector('#resultsArea [data-share-current]').click()");
     assert.equal(await evaluate('window.__smoke.copied'), await evaluate('location.href'));
-    await evaluate("document.querySelector('#resourcesSection .link-list button')?.click()");
     await waitFor('window.__smoke.resourceCalls === 1');
     const calls = await evaluate('window.__smoke.calls');
     assert.ok(calls.some(call => call.includes('/api/wiki/zh?q=Canonical%20Movie')));
@@ -1777,7 +1800,6 @@ async function assertOpenedLinkFilter() {
 
 async function runActorCandidateRaceFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Racing Actor');
     await waitFor("document.querySelector('#actorCandidatePicker:not(.hidden)')");
     await evaluate(`(() => {
@@ -1792,7 +1814,6 @@ async function runActorCandidateRaceFlow() {
 
 async function runActorPaginationFlow() {
     await command('Page.navigate', { url: baseUrl });
-    await new Promise(resolve => setTimeout(resolve, 250));
     await search('Paged Actor');
     await waitFor("document.querySelector('#actorResultsArea:not(.hidden)')");
     assert.equal(await evaluate("document.querySelectorAll('#actorCreditList button[data-media-id]').length"), 2);
@@ -2049,7 +2070,6 @@ async function runCanonicalEnrichmentFlow() {
     assert.equal(await evaluate("document.body.textContent.includes('旧片同名作品简介。')"), false);
     assert.equal(await evaluate("document.body.textContent.includes('详情确认后的新版作品简介。')"), true);
     assert.equal(await evaluate("new URL(location.href).searchParams.get('title')"), 'Canonical Renamed Movie');
-    await evaluate("window.__smoke.resourceCalls || document.querySelector('#resourcesSection .link-list button')?.click()");
     await waitFor('window.__smoke.resourceCalls === 1');
     const resourceCalls = (await evaluate("window.__smoke.calls.filter(call => call.startsWith('/api/resource?'))")).map(call => new URL(call, baseUrl));
     assert.deepEqual(resourceCalls.map(url => url.searchParams.get('q')), ['Canonical Renamed Movie']);
@@ -2129,7 +2149,6 @@ async function runCanonicalDetailRetryResourceFlow() {
     await waitFor("document.querySelector('#resourceList a')?.getAttribute('href') === 'https://resource.example/old'");
     await evaluate("document.querySelector('#dataNotice button').click()");
     await assertSearchReady('Recovered Canonical Movie');
-    await evaluate("window.__smoke.resourceCalls > 1 || document.querySelector('#resourcesSection .link-list button')?.click()");
     await waitFor("document.querySelector('#resourceList a')?.getAttribute('href') === 'https://resource.example/canonical'");
     const queries = (await evaluate("window.__smoke.calls.filter(call => call.startsWith('/api/resource?'))")).map(call => new URL(call, baseUrl).searchParams.get('q'));
     assert.deepEqual(queries, ['Retry Canonical Movie', 'Recovered Canonical Movie']);
@@ -2271,10 +2290,6 @@ async function runUnscannedResourceStatusFlow() {
     await search('Test Movie');
     await assertSearchReady('Test Movie');
     await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
-    // IntersectionObserver may start the scan as soon as scrolling exposes
-    // the section. Do not require its transient deferred state to persist.
-    await waitFor("window.__smoke.resourceCalls === 1 || document.querySelector('#resourcesStatus').textContent.includes('待启动')");
-    await evaluate("Array.from(document.querySelectorAll('#resourcesSection .link-list button')).find(button => button.textContent === '开始扫描资源')?.click()");
     await waitFor('window.__smoke.resourceCalls === 1');
     await waitFor("document.querySelector('#resourcesStatus').textContent.includes('12/13')");
     assert.equal(await evaluate("document.querySelector('#resourcesNotice').classList.contains('hidden')"), true,
@@ -2353,11 +2368,15 @@ async function runResourceKeyboardAndLongTitleFlow() {
     assert.ok(layout.cards.every(card => card.right <= layout.viewport + 1 && card.textRight <= card.right + 1));
     assert.ok(layout.cards.every(card => card.text.includes('UnbrokenReleaseFilename'.repeat(12))), 'wrapping must preserve the complete title');
 
+    // The scan can finish first: let the synopsis above settle before the
+    // scroll positions below are compared.
+    await waitFor("document.querySelector('#wikiStatus').getAttribute('aria-busy') === 'false'");
     await evaluate(`(() => {
         const button = Array.from(document.querySelectorAll('#quarkUrlList button')).find(item => item.textContent.startsWith('显示更多'));
         button.scrollIntoView({ block: 'center' });
         button.focus({ preventScroll: true });
     })()`);
+    await nextFrames();
     const beforeExpand = await evaluate('scrollY');
     await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
     await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -2371,14 +2390,21 @@ async function runResourceKeyboardAndLongTitleFlow() {
     assert.equal(await evaluate("document.activeElement === document.querySelectorAll('#quarkUrlList a')[6].closest('li').querySelector('.link-copy')"), true,
         'the next Tab must reach the new share password control in reading order');
 
-    await evaluate(`(() => {
+    await evaluate("Array.from(document.querySelectorAll('#quarkUrlList button')).find(item => item.textContent === '收起列表').scrollIntoView({ block: 'center' })");
+    await nextFrames();
+    const collapseTop = await evaluate(`(() => {
         const button = Array.from(document.querySelectorAll('#quarkUrlList button')).find(item => item.textContent === '收起列表');
         button.focus({ preventScroll: true });
+        return button.getBoundingClientRect().top;
     })()`);
     await command('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
     await command('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
     await waitFor("document.querySelectorAll('#quarkUrlList a').length === 6");
     assert.match(await evaluate('document.activeElement.textContent'), /^显示更多/u, 'collapse must return focus to the surviving expansion control');
+    // The rebuilt list is shorter: the page must not leave the visitor (and
+    // the focused control) far below it.
+    const expandTop = await evaluate('document.activeElement.getBoundingClientRect().top');
+    assert.ok(Math.abs(expandTop - collapseTop) <= 1, `collapse must keep the list control where it was pressed (${collapseTop}px -> ${expandTop}px)`);
 
     const togglePoint = await evaluate(`(() => {
         const button = document.activeElement;
@@ -2463,7 +2489,7 @@ try {
     await runActorIdentityRetryFlow(false);
     await runActorIdentityRetryFlow(true);
     await runSharedTypeValidationFlow();
-    await runObserverFlow();
+    await runImmediateResourceScanFlow();
     await runWpzyAccessFlow('restricted');
     await runWpzyAccessFlow('login');
     await runStaleSearchFlow();
@@ -2476,7 +2502,6 @@ try {
     await runExhaustedPosterFlow();
     await runBrokenPosterFlow();
     await runUnsafePosterFlow();
-    await runTimerFallbackFlow();
     await runActorFlow();
     await runSameUrlHistoryFlow();
     await runExactActorIntentFlow();
@@ -2498,7 +2523,7 @@ try {
     await runHeroArtworkFlow();
     assert.deepEqual(await evaluate('window.__cspViolations || []'), [], 'the page must not trigger CSP violations');
     assert.deepEqual(browserExceptions, [], 'browser flows must complete without uncaught application exceptions');
-    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'observer-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'timer-fallback', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
+    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'immediate-resource-scan-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
 } finally {
     socket.close();
 }

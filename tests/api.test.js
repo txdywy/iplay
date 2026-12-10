@@ -337,6 +337,26 @@ test('an embedded follow-up answer serves identical TMDB requests without a roun
     await assert.rejects(TmdbAPI.getDetail(77, 'movie', { signal: controller.signal }), error => error.name === 'AbortError');
 });
 
+test('an embedded season detail serves only that season\'s request', async t => {
+    const requested = [];
+    const detail = { id: 66732, mediaType: 'tv', title: 'Embedded Series', seasons: [{ seasonNumber: 2 }] };
+    t.mock.method(globalThis, 'fetch', async url => {
+        const parsed = new URL(url);
+        requested.push(parsed);
+        return parsed.pathname === '/api/tmdb/search'
+            ? Response.json({ results: [], prefetched: { detail: { id: 66732, type: 'tv', season: 2, data: detail } } })
+            : Response.json({ fetched: parsed.searchParams.get('season') });
+    });
+    const { TmdbAPI } = await import('../js/api.js');
+    await TmdbAPI.search('Embedded Series 第二季');
+
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv', { season: 2 }), detail);
+    assert.equal(requested.length, 1, 'the season request stays local');
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv', { season: 1 }), { fetched: '1' }, 'another season still fetches');
+    assert.deepEqual(await TmdbAPI.getDetail(66732, 'tv'), { fetched: null }, 'so does the whole series');
+    assert.equal(requested.length, 3);
+});
+
 test('malformed embedded answers are ignored', async t => {
     const originalFetch = globalThis.fetch;
     const requested = [];
@@ -430,4 +450,77 @@ test('valid empty and ambiguous embedded person answers still avoid a round trip
         assert.deepEqual(await TmdbAPI.searchPerson(query), data);
     }
     assert.equal(requests, 2);
+});
+
+const DOUBAN_UNAVAILABLE_KEY = 'iplay_douban_unavailable_until';
+const DOUBAN_UNAVAILABLE_MS = 30 * 60 * 1000;
+let doubanPageLoads = 0;
+
+// Each call is a fresh page load: a new module instance that reads `store`.
+function doubanPageLoader(t, store) {
+    const previousWindow = globalThis.window;
+    const previousLocation = globalThis.location;
+    globalThis.window = { localStorage: {
+        getItem: key => store.get(key) ?? null,
+        setItem: (key, value) => store.set(key, String(value))
+    } };
+    globalThis.location = { hostname: 'localhost' };
+    t.after(() => {
+        globalThis.window = previousWindow;
+        globalThis.location = previousLocation;
+    });
+    return async () => (await import(`../js/api.js?page-load=${++doubanPageLoads}`)).DoubanAPI;
+}
+
+test('a stored Douban outage skips both Douban requests on a later page load', async t => {
+    let requests = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        requests++;
+        return Response.json([]);
+    });
+    const store = new Map([[DOUBAN_UNAVAILABLE_KEY, String(Date.now() + 10 * 60 * 1000)]]);
+    const DoubanAPI = await doubanPageLoader(t, store)();
+    assert.equal(DoubanAPI.isAvailable(), false);
+    assert.deepEqual(await DoubanAPI.search('Stored Outage'), []);
+    await assert.rejects(DoubanAPI.getDetail('35267208'), error => error.status === 503);
+    assert.equal(requests, 0);
+});
+
+test('a garbage, missing or expired stored Douban flag is ignored', async t => {
+    const store = new Map();
+    const load = doubanPageLoader(t, store);
+    assert.equal((await load()).isAvailable(), true);
+    for (const value of ['not-a-number', '', 'Infinity', String(Date.now() - 1000)]) {
+        store.set(DOUBAN_UNAVAILABLE_KEY, value);
+        assert.equal((await load()).isAvailable(), true, JSON.stringify(value));
+    }
+});
+
+test('a stored Douban flag from a skewed clock lasts at most one outage window', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+    const store = new Map([[DOUBAN_UNAVAILABLE_KEY, String(1_000_000 + 365 * 24 * 60 * 60 * 1000)]]);
+    const DoubanAPI = await doubanPageLoader(t, store)();
+    assert.equal(DoubanAPI.isAvailable(), false);
+    t.mock.timers.tick(DOUBAN_UNAVAILABLE_MS - 1);
+    assert.equal(DoubanAPI.isAvailable(), false);
+    t.mock.timers.tick(1);
+    assert.equal(DoubanAPI.isAvailable(), true);
+});
+
+test('a Douban detail 503 is remembered for later page loads', async t => {
+    let requests = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        requests++;
+        return Response.json({ error: 'Douban detail temporarily unavailable' }, { status: 503 });
+    });
+    const store = new Map();
+    const load = doubanPageLoader(t, store);
+    const before = Date.now();
+    await assert.rejects((await load()).getDetail('35267208'), error => error.status === 503);
+    const until = Number(store.get(DOUBAN_UNAVAILABLE_KEY));
+    assert.ok(until >= before + DOUBAN_UNAVAILABLE_MS && until <= Date.now() + DOUBAN_UNAVAILABLE_MS);
+    const reloaded = await load();
+    assert.equal(reloaded.isAvailable(), false);
+    assert.deepEqual(await reloaded.search('After Reload'), []);
+    assert.equal(requests, 1);
 });

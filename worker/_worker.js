@@ -283,23 +283,35 @@ export default {
 
 const SCHEDULED_REFRESH_CONCURRENCY = 4;
 
-const MAX_SCHEDULED_REFRESH_TITLES = 20;
+// 4 subrequests per title (search and detail fetch, 2 cache.put); the free
+// plan allows 50 per invocation, Cache API calls included.
+const MAX_SCHEDULED_REFRESH_TITLES = 12;
 
 async function refreshScheduledData(env, ctx) {
     const titles = getScheduledRefreshTitles(env);
     if (titles.length === 0) return;
 
-    await forEachWithConcurrency(titles, SCHEDULED_REFRESH_CONCURRENCY, title => refreshTitleData(title, env, ctx), 'scheduled_refresh_failed');
+    let failed = 0;
+    await forEachWithConcurrency(titles, SCHEDULED_REFRESH_CONCURRENCY, title => refreshTitleData(title, env, ctx).catch(error => {
+        failed += 1;
+        throw error;
+    }), 'scheduled_refresh_failed');
+    // A rejected waitUntil promise records the run as failed in the Cron
+    // Trigger's past events instead of a success.
+    if (failed) throw new Error(`${failed}/${titles.length} scheduled refreshes failed`);
 }
 
 function getScheduledRefreshTitles(env) {
     // Refresh only titles the operator configured; there is no built-in list.
     const rawTitles = typeof env?.CRON_REFRESH_TITLES === "string" ? env.CRON_REFRESH_TITLES : "";
-    return rawTitles
+    const titles = rawTitles
         .split(",")
         .map(title => title.trim())
-        .filter(Boolean)
-        .slice(0, MAX_SCHEDULED_REFRESH_TITLES);
+        .filter(Boolean);
+    if (titles.length > MAX_SCHEDULED_REFRESH_TITLES) {
+        logEvent("warn", "scheduled_refresh_titles_truncated", { configured: titles.length, max: MAX_SCHEDULED_REFRESH_TITLES });
+    }
+    return titles.slice(0, MAX_SCHEDULED_REFRESH_TITLES);
 }
 
 async function refreshTitleData(title, env, ctx) {
@@ -316,8 +328,9 @@ async function refreshTitleData(title, env, ctx) {
     const best = pickBestTmdbPosterCandidate(candidates, title, null);
     if (!best) return;
 
+    // A failed detail refresh fails the title, as a failed search does.
     await fetchTmdbJson(`/${best.media_type}/${best.id}`, {
         language: "zh-CN",
         append_to_response: "external_ids,credits"
-    }, env, ctx, { refreshCache: true }).catch(() => null);
+    }, env, ctx, { refreshCache: true });
 }

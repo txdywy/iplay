@@ -83,8 +83,9 @@ const RESOURCE_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 // Capture complete URL-like occurrences, including foreign providers, so their
 // passwords stay within their own links. Never truncate a malformed Quark path
-// into a different, apparently valid share.
-const RESOURCE_LINK_PATTERN = /(?:https?:\/\/|(?:pan|drive)\.quark\.cn\/s\/)[^\s"'<>\\(),\x5B\x5D，。；;、（）【】《》]+/gi;
+// into a different, apparently valid share. A passcode label or full-width
+// colon glued to a link ("…/s/abc提取码：ab12") is prose, not part of the URL.
+const RESOURCE_LINK_PATTERN = /(?:https?:\/\/|(?:pan|drive)\.quark\.cn\/s\/)(?:(?!提取码|密码|访问码)[^\s"'<>\\(),\x5B\x5D，。；;、（）【】《》：])+/gi;
 
 // Keep a single whitespace run on each side of the optional separator. Two
 // adjacent `\s*` let a long blank run backtrack quadratically on forum HTML.
@@ -216,7 +217,9 @@ function normalizeResourcePageText(text) {
         .replace(/\\r\\n|\\[rn]/g, "\n")
         .replace(/\\t/g, "\t")
         .replace(/%3a/gi, ":")
-        .replace(/<br\b[^<>]*>/gi, "\n")
+        // `<br>` and the source newline after it (WordPress, Flarum contentHtml)
+        // are one rendered line break, not a paragraph break.
+        .replace(/<br\b[^<>]*>(?:[ \t]*\r?\n)?/gi, "\n")
         .replace(/<\/?(?:a|span|strong|b|em|i|code|font|u|small|mark)\b[^<>]*>/gi, tag => {
             // Keep the destination even when an anchor only says "下载". Inline
             // formatting and long attributes must not split a label from its code.
@@ -587,22 +590,30 @@ async function fetchBy669Resources(query, deadline = null, releaseYear = "", med
     }
     const matchesTitle = await (titleMatcher || createResourceWorkMatcher(query, mediaType));
     const resources = [];
+    // The search response already carries each thread's first post. A thread
+    // with no replies needs no detail request: that post is the whole thread.
+    const isId = id => typeof id === "string" || typeof id === "number";
+    const posts = new Map((Array.isArray(data.included) ? data.included : [])
+        .filter(post => post?.type === "posts" && isId(post.id)
+            && typeof post.attributes?.contentHtml === "string" && post.attributes.contentHtml.trim())
+        .map(post => [String(post.id), post.attributes.contentHtml]));
 
     for (const item of data.data.slice(0, RESOURCE_MAX_PROVIDER_RESULTS)) {
         if (!isObject(item) || !isObject(item.attributes) || typeof item.attributes.title !== "string" || !item.attributes.title.trim()) continue;
-        const resourceId = typeof item.id === "string" || typeof item.id === "number"
-            ? String(item.id).trim()
-            : "";
+        const resourceId = isId(item.id) ? String(item.id).trim() : "";
         if (!resourceId || resourceId.length > 200) continue;
 
         const title = item.attributes.title.trim().slice(0, 300);
         if (!matchesTitle(title) || !resourceTitleHasYear(title, releaseYear, mediaType)) continue;
 
+        const firstPostId = item.relationships?.firstPost?.data?.id;
+        const firstPost = item.attributes.commentCount === 1 && isId(firstPostId) ? posts.get(String(firstPostId)) : undefined;
         resources.push({
             title,
             url: `${BY669_BASE}/d/${encodeURIComponent(resourceId)}`,
             isQuark: isQuarkResourceText(item.attributes.title),
-            source: "by669"
+            source: "by669",
+            ...(firstPost === undefined ? {} : { text: firstPost })
         });
     }
 
@@ -677,6 +688,13 @@ function isResourceFailurePage(html) {
     // itself discuss maintenance, outages, or request limits.
     for (const heading of html.matchAll(/<(?:title|h1)\b[^<>]*>([^<>]*)<\/(?:title|h1)\s*>/gi)) {
         if (failure.test(stripHtml(heading[1]))) return true;
+    }
+    // Only a short page can be a bare status page. Text outside tags, entities
+    // and whitespace survives stripHtml unchanged, so this count is a lower
+    // bound on the stripped length and a long page needs no full strip.
+    let visible = 0;
+    for (const [run] of html.matchAll(/(?:<[^<>]+>|&#?[0-9a-z]+;|[<&\s])+|[^<&\s]+/gi)) {
+        if (!/^[<&\s]/.test(run) && (visible += run.length) > 500) return false;
     }
     const text = stripHtml(html);
     return text.length <= 500 && text.match(failure)?.index === 0;
@@ -903,7 +921,54 @@ async function fetchQuarkChannelPosts(query, deadline, releaseYear, mediaType, t
     return { posts, failedChannels: channels.filter((_, index) => results[index].status === "rejected") };
 }
 
-async function collectQuarkUrlsFromResources(resources, deadline = null, wpzySession = null) {
+// Detail requests share the invocation's connections and start in the order
+// they were queued. A request still queued when the deadline expires is never
+// sent. Results never reject: { status: "fulfilled" | "rejected" | "unattempted" }.
+function createDetailSlots(deadline = null, limit = RESOURCE_DETAIL_CONCURRENCY) {
+    let active = 0;
+    const queue = [];
+    const pump = () => {
+        while (active < limit && queue.length > 0) {
+            const { task, resolve } = queue.shift();
+            if (isDeadlineExpired(deadline)) {
+                resolve({ status: "unattempted" });
+                continue;
+            }
+            active += 1;
+            new Promise(start => start(task()))
+                .then(value => ({ status: "fulfilled", value }), reason => ({ status: "rejected", reason }))
+                .then(result => {
+                    active -= 1;
+                    resolve(result);
+                    pump();
+                });
+        }
+    };
+    return {
+        run: task => new Promise(resolve => {
+            queue.push({ task, resolve });
+            pump();
+        }),
+        // Holds one connection for other work until the returned release runs.
+        reserve() {
+            active += 1;
+            let held = true;
+            return () => {
+                if (!held) return;
+                held = false;
+                active -= 1;
+                pump();
+            };
+        }
+    };
+}
+
+function fetchResourceDetail(entry, deadline, wpzySession) {
+    return fetchResourcePageText(entry.url,
+        entry.source === "wpzys" ? `${WPZYS_BASE}/` : `${BY669_BASE}/`, deadline, wpzySession);
+}
+
+async function collectQuarkUrlsFromResources(resources, deadline = null, wpzySession = null, { slots = createDetailSlots(deadline), started = null } = {}) {
     const quarkUrls = [];
     const quarkUrlsByUrl = new Map();
     // The caller bounds fetched pages; prefetched posts are already bounded.
@@ -927,24 +992,16 @@ async function collectQuarkUrlsFromResources(resources, deadline = null, wpzySes
         attemptedPages++;
         results[index] = { status: "fulfilled", value: { text: entry.text, sourceUrl: entry.url } };
     }
-    let nextFetch = 0;
-    async function scanPages() {
-        while (nextFetch < fetchIndexes.length && !isDeadlineExpired(deadline)) {
-            const index = fetchIndexes[nextFetch++];
-            const entry = resources[index];
-            attemptedPages++;
-            try {
-                const value = await fetchResourcePageText(entry.url,
-                    entry.source === "wpzys" ? `${WPZYS_BASE}/` : `${BY669_BASE}/`, deadline, wpzySession);
-                results[index] = { status: "fulfilled", value };
-            } catch (reason) {
-                results[index] = { status: "rejected", reason };
-            }
-        }
-    }
     // Scan the entire fixed page selection before enforcing the response cap.
     // This keeps duplicate-password conflict checks independent of response timing.
-    await Promise.all(Array.from({ length: Math.min(RESOURCE_DETAIL_CONCURRENCY, fetchIndexes.length) }, scanPages));
+    // Pages the caller started early are already queued ahead of the rest.
+    await Promise.all(fetchIndexes.map(async index => {
+        const entry = resources[index];
+        const result = await (started?.get(entry) ?? slots.run(() => fetchResourceDetail(entry, deadline, wpzySession)));
+        if (result.status === "unattempted") return;
+        attemptedPages++;
+        results[index] = result;
+    }));
 
     for (const [index, group] of results.entries()) {
         if (!group) continue;
@@ -1033,8 +1090,10 @@ function serializeQuarkEntry({ title, url, password, sourceUrl, sourceTitle, _pa
 }
 
 // Entries that already carry their post body cost no request, so only pages
-// that must be fetched count toward the detail-page budget. Interleaving keeps
-// every provider represented before the response-wide share cap applies.
+// that must be fetched count toward the detail-page budget. By669 threads count
+// even with their first post in hand, which keeps the selection within the
+// pages one scan reads. Interleaving keeps every provider represented before
+// the response-wide share cap applies.
 const isPrefetchedResource = entry => typeof entry?.text === "string";
 
 // Forums repost the same release under identical titles. Scan distinct
@@ -1058,7 +1117,7 @@ function selectResourceDetails(...groups) {
         for (const group of groups) {
             if (index >= group.length) continue;
             const entry = group[index];
-            if (!isPrefetchedResource(entry)) {
+            if (!isPrefetchedResource(entry) || entry.source === "by669") {
                 if (fetchedPages >= RESOURCE_MAX_DETAIL_PAGES) continue;
                 fetchedPages += 1;
             }
@@ -1223,12 +1282,30 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         const titleMatcher = getResourceTitleAliases(query, identity, env, ctx)
             .catch(() => [])
             .then(aliases => createResourceWorkMatcher([query, ...aliases], identity.mediaType));
-        const [by669Result, wpzysResult, zuidouyinResult, channelResult] = await Promise.allSettled([
+        // WPZY's search can take its whole timeout. Its pending request, and the
+        // session work after a login failure, hold one of the detail slots so
+        // early detail requests never exceed the connection limit.
+        const slots = createDetailSlots(deadline);
+        const releaseWpzysSlot = slots.reserve();
+        const wpzysSearch = fetchWpzysResources(query, deadline, wpzySession, identity.year, identity.mediaType, titleMatcher);
+        wpzysSearch.then(releaseWpzysSlot, error => {
+            if (error?.resourceIssue !== "login_required") releaseWpzysSlot();
+        });
+        const [by669Result, zuidouyinResult, channelResult] = await Promise.allSettled([
             fetchBy669Resources(query, deadline, identity.year, identity.mediaType, titleMatcher),
-            fetchWpzysResources(query, deadline, wpzySession, identity.year, identity.mediaType, titleMatcher),
             fetchZuidouyinPosts(query, deadline, identity.year, identity.mediaType, titleMatcher),
             channelEnabled ? fetchQuarkChannelPosts(query, deadline, identity.year, identity.mediaType, titleMatcher, getQuarkChannels(env)) : null
         ]);
+        const by669Posts = by669Result.value ?? [];
+        const by669Details = preferDistinctTitles(by669Posts);
+        // Whatever WPZY returns, selectResourceDetails keeps these first By669
+        // threads (WPZY takes at most RESOURCE_MAX_WPZY_DETAIL_PAGES), so their
+        // pages can start now, once the finished searches released connections.
+        const started = new Map();
+        for (const entry of by669Details.slice(0, RESOURCE_MAX_DETAIL_PAGES - RESOURCE_MAX_WPZY_DETAIL_PAGES)) {
+            if (!isPrefetchedResource(entry)) started.set(entry, slots.run(() => fetchResourceDetail(entry, deadline, wpzySession)));
+        }
+        const [wpzysResult] = await Promise.allSettled([wpzysSearch]);
 
         const providerResults = Object.entries({
             by669: by669Result, wpzys: wpzysResult, zuidouyin: zuidouyinResult,
@@ -1247,19 +1324,21 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
             if (sessionState) currentGeneration = await invalidateSession();
         }
 
-        const resources = by669Result.value ?? [];
+        // Post bodies are scan input only: keep them out of the response and cache.
+        const resources = by669Posts.map(({ title, url, isQuark, source }) => ({ title, url, isQuark, source }));
         const wpzysResources = wpzysResult.value ?? [];
         const zuidouyinPosts = zuidouyinResult.value ?? [];
         const { posts: channelPosts = [], failedChannels = [] } = channelResult.value ?? {};
         const zuidouyinResources = zuidouyinPosts.map(({ title, url, isQuark, source }) => ({ title, url, isQuark, source }));
         const quarkChannelResources = channelPosts.map(({ title, url, isQuark, source }) => ({ title, url, isQuark, source }));
         const detailResources = selectResourceDetails(
-            preferDistinctTitles(resources),
+            by669Details,
             preferDistinctTitles(wpzysResources).slice(0, RESOURCE_MAX_WPZY_DETAIL_PAGES),
             zuidouyinPosts,
             channelPosts
         );
-        const detailResult = await collectQuarkUrlsFromResources(detailResources, deadline, wpzySession);
+        releaseWpzysSlot();
+        const detailResult = await collectQuarkUrlsFromResources(detailResources, deadline, wpzySession, { slots, started });
         if (detailResult.loginRequiredPages && sessionState) {
             cached = null;
             loginRequired = true;

@@ -19,34 +19,38 @@ export const QUARK_ATTEMPT_HOST = 'quark-attempts.internal';
 
 export class QuarkPasscodeAttempts {
     constructor(state) {
+        this.storage = state.storage;
         this.sql = state.storage.sql;
-        this.sql.exec('CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
-        this.sql.exec('CREATE TABLE IF NOT EXISTS listed_attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
-        this.sql.exec('CREATE TABLE IF NOT EXISTS outcomes (code TEXT PRIMARY KEY, verdict TEXT NOT NULL, expires INTEGER NOT NULL)');
     }
 
     async fetch(request) {
+        const response = await this.handle(request);
+        // Whatever the share now holds is deleted once it has expired.
+        if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now() + WINDOW_MS);
+        return response;
+    }
+
+    async handle(request) {
         const now = Date.now();
         const action = new URL(request.url).pathname.slice(1);
-        if (request.method === 'DELETE') {
-            const id = await request.text();
-            for (const table of TABLES) this.sql.exec(`DELETE FROM ${table} WHERE id = ?`, id);
-            return new Response(null, { status: 204 });
-        }
-        if (request.method === 'PATCH') {
-            const id = await request.text();
-            for (const table of TABLES) this.sql.exec(`UPDATE ${table} SET expires = MIN(expires, ?) WHERE id = ?`, now + UNANSWERED_WINDOW_MS, id);
-            return new Response(null, { status: 204 });
-        }
         const body = await request.json().catch(() => ({}));
+        // Created after the body is read: the expiry alarm may have deleted
+        // the tables while this request was waiting for it.
+        this.sql.exec('CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
+        this.sql.exec('CREATE TABLE IF NOT EXISTS listed_attempts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
+        this.sql.exec('CREATE TABLE IF NOT EXISTS outcomes (code TEXT PRIMARY KEY, verdict TEXT NOT NULL, expires INTEGER NOT NULL)');
         const code = typeof body?.code === 'string' ? body.code.slice(0, 64) : '';
         const table = body?.listed === true ? 'listed_attempts' : 'attempts';
         const limit = body?.listed === true ? MAX_LISTED_ATTEMPTS : MAX_ATTEMPTS;
         if (action === 'settle') {
             const reservation = typeof body?.reservation === 'string' ? body.reservation : '';
+            // Callers that sent the same wrong code before its first refusal
+            // was recorded hold one slot between them, not one each.
+            const refusedBefore = body.outcome === 'refused' && code !== ''
+                && this.sql.exec('SELECT 1 FROM outcomes WHERE code = ? AND verdict = ? AND expires > ?', code, 'refused', now).toArray().length > 0;
             if (body.outcome === 'unanswered') {
                 this.sql.exec(`UPDATE ${table} SET expires = MIN(expires, ?) WHERE id = ?`, now + UNANSWERED_WINDOW_MS, reservation);
-            } else if (body.outcome !== 'refused') {
+            } else if (body.outcome !== 'refused' || refusedBefore) {
                 this.sql.exec(`DELETE FROM ${table} WHERE id = ?`, reservation);
             }
             if (code && (body.outcome === 'refused' || body.outcome === 'verified')) {
@@ -64,6 +68,17 @@ export class QuarkPasscodeAttempts {
         const reserved = this.sql.exec(`INSERT INTO ${table} SELECT ?, ?
             WHERE ? OR (SELECT COUNT(*) FROM ${table}) < ? RETURNING id`, id, now + WINDOW_MS, known === 'verified' ? 1 : 0, limit).toArray();
         return Response.json({ reservation: reserved[0]?.id ?? null, ...(known ? { known } : {}) });
+    }
+
+    // Runs on the share's alarm. Expired rows are dropped; once none is left,
+    // so is the share's whole storage. It never creates a table.
+    async expire() {
+        const now = Date.now();
+        for (const name of [...TABLES, 'outcomes']) this.sql.exec(`DELETE FROM ${name} WHERE expires <= ?`, now);
+        const { latest } = this.sql.exec(`SELECT MAX(expires) AS latest FROM (SELECT expires FROM attempts
+            UNION ALL SELECT expires FROM listed_attempts UNION ALL SELECT expires FROM outcomes)`).toArray()[0];
+        if (latest === null) await this.storage.deleteAll();
+        else await this.storage.setAlarm(latest);
     }
 }
 

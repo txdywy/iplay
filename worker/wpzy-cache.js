@@ -24,8 +24,15 @@ export class WpzyCacheSession {
             await this.getTelegramInbox().alarm();
             return;
         }
-        // The only other alarm producer is aggregate snapshot expiry.
-        await expireAggregateSnapshot(this.state.storage);
+        // The other alarms expire a share's passcode attempts or an aggregate
+        // snapshot; WPZY sessions set none. The object's tables say which,
+        // and an alarm never creates one.
+        const tables = new Set(this.sql.exec(`SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name IN ('outcomes', 'aggregate_snapshot')`).toArray().map(row => row.name));
+        if (tables.has('outcomes')) {
+            this.attempts ??= new QuarkPasscodeAttempts(this.state);
+            await this.attempts.expire();
+        } else if (tables.has('aggregate_snapshot')) await expireAggregateSnapshot(this.state.storage);
     }
 
     async fetch(request) {

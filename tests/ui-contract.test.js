@@ -84,7 +84,52 @@ test('the CSP lets the page reach the Worker that js/api.js calls', async () => 
 test('the page requests every font weight the stylesheet uses', async () => {
     const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
     const used = [...css.matchAll(/font-weight:\s*(\d{3})/g)].map(match => Number(match[1]));
-    const [, min, max] = /Instrument\+Sans:wght@(\d{3})\.\.(\d{3})/.exec(indexHtml) || [];
-    assert.ok(min && max);
-    for (const weight of used) assert.ok(weight >= Number(min) && weight <= Number(max), `weight ${weight} is not loaded`);
+    // Tailwind weight utilities in the markup and the modules count as well.
+    const utilityWeights = { thin: 100, extralight: 200, light: 300, normal: 400, medium: 500, semibold: 600, bold: 700, extrabold: 800, black: 900 };
+    for (const source of [indexHtml, ...moduleSources.map(module => module.source)]) {
+        for (const match of source.matchAll(/\bfont-(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)\b/g)) used.push(utilityWeights[match[1]]);
+    }
+    const ranges = [...indexHtml.matchAll(/Instrument\+Sans:wght@(\d{3})\.\.(\d{3})/g)].map(match => match.slice(1).join('..'));
+    assert.equal(ranges.length, 3, 'the preload, the deferred stylesheet and the noscript fallback each name the range');
+    assert.equal(new Set(ranges).size, 1, 'all three font tags must request the same range');
+    const [min, max] = ranges[0].split('..').map(Number);
+    // Instrument Sans stops at 700; Google Fonts answers a wider range with HTTP 400 and no font loads.
+    assert.ok(min >= 400 && max <= 700, `wght@${ranges[0]} is outside the 400..700 the family offers`);
+    for (const weight of used) assert.ok(weight >= min && weight <= max, `weight ${weight} is not loaded`);
+});
+
+// Innermost @media condition around a position in the stylesheet, or null at the top level.
+function enclosingMedia(css, index) {
+    let condition = null;
+    for (const match of css.matchAll(/@media ([^{]+)\{/g)) {
+        if (match.index > index) break;
+        let depth = 1;
+        let end = match.index + match[0].length;
+        for (; depth && end < css.length; end += 1) {
+            if (css[end] === '{') depth += 1;
+            else if (css[end] === '}') depth -= 1;
+        }
+        if (index < end) condition = match[1].trim();
+    }
+    return condition;
+}
+
+test('the hero image preloads match the stylesheet breakpoint', async () => {
+    const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
+    const heroImages = [...css.matchAll(/url\("\.\.\/(assets\/[^"]+)"\)/g)]
+        .map(match => ({ path: match[1], media: enclosingMedia(css, match.index) }));
+    assert.deepEqual(heroImages.map(image => image.path), ['assets/cinema-small.webp', 'assets/cinema.webp']);
+    const [small, large] = heroImages;
+    assert.equal(small.media, null, 'the small hero is the base rule');
+    assert.match(large.media || '', /^\(min-width: [\d.]+rem\)$/);
+
+    // Exact complements, so every viewport width preloads exactly the image its rule paints.
+    const preloads = [...indexHtml.matchAll(/<link rel="preload" as="image" href="\.\/([^"]+)" media="([^"]+)"[^>]*>/g)]
+        .map(match => ({ path: match[1], media: match[2], index: match.index }));
+    assert.deepEqual(preloads.map(preload => [preload.path, preload.media]), [
+        [small.path, `not all and ${large.media}`],
+        [large.path, large.media]
+    ]);
+    const stylesheet = indexHtml.indexOf('./css/output.css');
+    for (const preload of preloads) assert.ok(preload.index < stylesheet, `${preload.path} must be found before the stylesheet`);
 });

@@ -4,6 +4,9 @@ compatibility_date = "2026-10-01"
 # Workers Builds invokes `wrangler deploy` directly. Preserve optional dashboard
 # variables there as well as in the explicit CLI fallback deployment script.
 keep_vars = true
+# A minified bundle is about half the upload and parses faster on each new
+# isolate. keep_names stays at its default, so stack traces keep function names.
+minify = true
 
 [observability]
 enabled = true
@@ -41,8 +44,8 @@ namespace_id = "1002"
 limit = 10
 period = 60
 
-# Quark share checks come in batches of 12, so one long result list needs
-# several requests; they get their own, larger budget.
+# Quark share checks come in batches of 8 (the Worker accepts up to 12), so one
+# long result list needs several requests; they get their own, larger budget.
 [[ratelimits]]
 name = "QUARK_STATUS_RATE_LIMITER"
 namespace_id = "1003"
