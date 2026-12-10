@@ -72,7 +72,7 @@ User submits query from search form
 
 After search, the frontend selects a high-confidence TMDB match or shows a candidate picker. It renders search metadata immediately, then uses the confirmed detail title, media type and year for Douban, Wikipedia and resource queries. TMDB supplies the main facts and rating; Douban supplies the additional rating. TMDB-provided IMDb IDs are retained for work identity and Douban matching.
 
-If details fail, normal searches retain candidate metadata and a retry action; unconfirmed shared links wait for successful details. Detail retries preserve supplementary data only when it still belongs to the confirmed work. Resource scanning starts when its section approaches the viewport or the user requests it. Resource snapshots retain temporarily failed pages during retries and reconcile duplicate links from their page evidence.
+If details fail, normal searches retain candidate metadata and a retry action; unconfirmed shared links wait for successful details. Detail retries preserve supplementary data only when it still belongs to the confirmed work. Resource scanning starts as soon as the details are confirmed. Resource snapshots retain temporarily failed pages during retries and reconcile duplicate links from their page evidence.
 
 ### 3. Poster Resolution Flow
 
@@ -89,7 +89,7 @@ Successful responses use `poster-v7-cache.local` with a 24-hour TTL. Explicit re
 | Component | File | Description |
 |-----------|------|-------------|
 | **SPA Shell** | `index.html` | Single-page application shell. Dark theme (`#0a0a0c`), Netflix-red accent (`#e50914`), static film-grain pattern, ambient glow radial gradient, typewriter cursor animation. Responsive layout with poster sidebar + content area. |
-| **UI Controller** | `js/main.js` | Search form handling for titles and actors, grouped filmography cards, clickable cast names, candidate confirmation, progressive detail rendering, deferred resource loading, fallback/retry states, season facts, resource pagination, and toast notifications. |
+| **UI Controller** | `js/main.js` | Search form handling for titles and actors, grouped filmography cards, clickable cast names, candidate confirmation, progressive detail rendering, resource loading as soon as details are confirmed, fallback/retry states, season facts, resource pagination, and toast notifications. |
 | **API Client** | `js/api.js` | Timeout-aware TMDB, Douban, Wiki, resource and poster clients; supports cancellation and prefetched responses. |
 | **Match Rules** | `js/match.js` | Normalizes title text, ranks TMDB candidates, and detects low-confidence or close-score results that require user confirmation. |
 | **Season Formatter** | `js/seasons.js` | Formats total seasons/episodes and per-season episode counts, including specials and unknown counts. |

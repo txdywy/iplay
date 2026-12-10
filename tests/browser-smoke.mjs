@@ -1109,16 +1109,18 @@ async function runPreferencePanelFlow() {
     assert.ok(state.csp);
 }
 
-async function runObserverFlow() {
+async function runImmediateResourceScanFlow() {
     await command('Page.navigate', { url: baseUrl });
     await search('Test Movie');
     await assertSearchReady('Test Movie');
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(await evaluate("getComputedStyle(document.querySelector('#doubanBackupBox')).display"), 'none');
+    // The scan starts once the details are shown, with no viewport or timer
+    // gate: the old 800 ms auto-start could not meet this bound.
+    await waitFor('window.__smoke.resourceCalls === 1', 300);
 
     await evaluate("document.querySelector('#jumpToResources').click()");
     assert.equal(await evaluate("document.activeElement.id"), 'resourcesSection');
-    await waitFor('window.__smoke.resourceCalls === 1');
     await waitFor("document.querySelector('#resourcesSection .link-list button')?.textContent.includes('重试资源扫描')");
     assert.match(await evaluate('document.querySelector("#resourcesStatus")?.textContent || ""'), /失败/);
 
@@ -2487,7 +2489,7 @@ try {
     await runActorIdentityRetryFlow(false);
     await runActorIdentityRetryFlow(true);
     await runSharedTypeValidationFlow();
-    await runObserverFlow();
+    await runImmediateResourceScanFlow();
     await runWpzyAccessFlow('restricted');
     await runWpzyAccessFlow('login');
     await runStaleSearchFlow();
@@ -2521,7 +2523,7 @@ try {
     await runHeroArtworkFlow();
     assert.deepEqual(await evaluate('window.__cspViolations || []'), [], 'the page must not trigger CSP violations');
     assert.deepEqual(browserExceptions, [], 'browser flows must complete without uncaught application exceptions');
-    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'observer-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
+    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'immediate-resource-scan-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
 } finally {
     socket.close();
 }

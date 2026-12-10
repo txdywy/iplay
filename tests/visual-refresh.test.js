@@ -25,6 +25,7 @@ test('the home-page pulse runs on the compositor and stops for reduced motion', 
     const animated = new Set([...keyframes.matchAll(/([a-z-]+)\s*:/g)].map(match => match[1]));
     assert.deepEqual([...animated].sort(), ['opacity', 'transform'], 'box-shadow or other paint properties restyle on every frame');
     assert.match(css, /\.search-eyebrow::after \{[^}]*animation: pulse-dot [^}]*\}/);
+    assert.match(css, /\.search-eyebrow \{[^}]*position: relative;/, 'the ring is positioned against the pill');
     assert.equal([...css.matchAll(/animation: pulse-dot\b/g)].length, 1);
     const reduced = /@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/.exec(css)?.[1] || '';
     assert.match(reduced, /\.search-eyebrow::after \{ display: none; \}/);
