@@ -3182,7 +3182,7 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
     } catch (error) {
         if (error?.name === 'AbortError' || !isNewest()) return;
         // A failed request must not stop the next scan retry from asking again.
-        aggregateState.pendingSignal = null;
+        if (aggregateState) aggregateState.pendingSignal = null;
         console.debug('Aggregate search skipped:', error);
         // Keep an earlier result if a refresh fails.
         if (aggregateState?.data) {

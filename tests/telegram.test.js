@@ -590,7 +590,7 @@ test('the aggregate button lists verified shares with their content, copyable pa
     await deliver(callback('go|tv|106841'));
     const messages = sent();
     assert.match(messages[0].body.text, /正在聚合搜索/);
-    assert.deepEqual(allCallbackData(messages[0].body.reply_markup), ['gf|tv|106841', 'r|tv|106841|0|g'], 'the placeholder can always be retried');
+    assert.deepEqual(allCallbackData(messages[0].body.reply_markup), ['gf|tv|106841', 'r|tv|106841|0'], 'the placeholder can always be retried');
     const page = messages.at(-1);
     assert.equal(page.method, 'editMessageText');
     assert.equal(page.body.message_id, messages[0].result.message_id, 'the result replaces its placeholder');
@@ -663,7 +663,8 @@ test('an empty or unavailable aggregate search says so and can be retried', asyn
     await deliver(callback('go|tv|106841'));
     const failure = sent().at(-1);
     assert.match(failure.body.text, /聚合搜索失败/);
-    assert.deepEqual(allCallbackData(failure.body.reply_markup), ['gf|tv|106841', 'r|tv|106841|0|g']);
+    // No aggregate list exists after a failure, so its back press offers none.
+    assert.deepEqual(allCallbackData(failure.body.reply_markup), ['gf|tv|106841', 'r|tv|106841|0']);
 
     // Paging an expired result asks for a new search instead of running one.
     await deliver(callback('g|tv|106841|0', { message: { message_id: 60, text: '繁花 · 聚合搜索（已核验）' } }));

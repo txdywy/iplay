@@ -1511,11 +1511,22 @@ export async function handleTmdbDetail(id, type, requestedSeason, env, ctx) {
         let detail = await fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx);
         // The edge copy is kept for a day. A season just past the listed ones
         // may have been added since, so check TMDB once before answering 404;
-        // a far-off number such as 99 never costs an upstream request.
+        // a far-off number such as 99 never costs an upstream request. A
+        // recheck that still finds no such season is remembered for an hour,
+        // so repeated "next season" lookups do not refetch the series each time.
         const latestSeason = Math.max(0, ...detail.seasons.map(entry => entry.seasonNumber));
         if (season !== null && season > latestSeason && season <= latestSeason + 2) {
-            detail = await fetchNormalizedTmdbDetail(id, [detail.mediaType], env, ctx, { refreshCache: true })
-                .catch(() => detail);
+            const missKey = new Request(`https://tmdb-season-miss-v1-cache.local/?id=${id}&season=${season}&latest=${latestSeason}`);
+            if (!await serveCachedJson(missKey)) {
+                const fresh = await fetchNormalizedTmdbDetail(id, [detail.mediaType], env, ctx, { refreshCache: true })
+                    .catch(() => null);
+                if (fresh) detail = fresh;
+                if (fresh && !fresh.seasons.some(entry => entry.seasonNumber === season)) {
+                    scheduleCachePut(ctx, missKey, new Response("{}", {
+                        headers: { "Content-Type": "application/json;charset=UTF-8", "Cache-Control": "public, max-age=3600" }
+                    }));
+                }
+            }
         }
         if (season !== null && !detail.seasons.some(entry => entry.seasonNumber === season)) {
             const availableSeasons = detail.seasons.filter(entry => entry.seasonNumber > 0).length;

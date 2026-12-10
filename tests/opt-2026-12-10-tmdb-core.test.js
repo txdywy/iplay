@@ -207,6 +207,10 @@ test('a season far beyond the listed ones answers 404 without an upstream reques
     const missing = await request('/api/tmdb/detail?id=66732&type=tv&season=6');
     assert.equal(missing.response.status, 404);
     assert.equal(calls.length, 2, 'a near season that TMDB still lacks costs one refresh');
+
+    const again = await request('/api/tmdb/detail?id=66732&type=tv&season=6');
+    assert.equal(again.response.status, 404);
+    assert.equal(calls.length, 2, 'the same missing season is not re-checked again within the hour');
 });
 
 test('a "第N部" search sends the sequel lookup without waiting for the first answer', async t => {

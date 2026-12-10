@@ -1129,14 +1129,16 @@ export function buildAggregatePage(detail, data, page) {
         paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next)),
         [button(more ? "🔄 继续核验" : sourcesPending ? "🔄 重试聚合来源" : "🔄 重新搜索",
             more || sourcesPending ? "gc" : "gf", detail.mediaType, detail.id),
+            // The trailing "g" marks a back press from this list (see showQuarkPage).
             button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g")]
     ]);
     return { text: lines.join("\n"), markup };
 }
 
-// The trailing "g" marks a back press from the aggregate list (see showQuarkPage).
+// Placeholder, failure and expiry states have no aggregate list to return to,
+// so only buildAggregatePage marks its back press with the trailing "g".
 function aggregateRetryKeyboard(detail) {
-    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g")]]);
+    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]]);
 }
 
 // Opened from a card it posts a message; paging and re-checks edit that message.
