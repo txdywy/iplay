@@ -20,6 +20,16 @@ test('motion is optional and the sticky bar never overflows the page', () => {
     assert.doesNotMatch(css, /^html \{[^}]*scroll-behavior: smooth/m, 'scripted scrolls choose their own behaviour');
 });
 
+test('the home-page pulse runs on the compositor and stops for reduced motion', () => {
+    const keyframes = /@keyframes pulse-dot \{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
+    const animated = new Set([...keyframes.matchAll(/([a-z-]+)\s*:/g)].map(match => match[1]));
+    assert.deepEqual([...animated].sort(), ['opacity', 'transform'], 'box-shadow or other paint properties restyle on every frame');
+    assert.match(css, /\.search-eyebrow::after \{[^}]*animation: pulse-dot [^}]*\}/);
+    assert.equal([...css.matchAll(/animation: pulse-dot\b/g)].length, 1);
+    const reduced = /@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/.exec(css)?.[1] || '';
+    assert.match(reduced, /\.search-eyebrow::after \{ display: none; \}/);
+});
+
 test('the three resource sources are told apart by colour, icon and count', () => {
     const columns = [['res-quark', 'quarkUrlList', 'quarkCount'], ['res-posts', 'resourceList', 'postsCount'], ['res-forum', 'wpzysResourceList', 'forumCount']];
     for (const [accent, list, count] of columns) {
