@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadProductionRuntimeConfig } from './helpers/worker-runtime-config.js';
 
+const require = createRequire(import.meta.url);
 const configUrl = new URL('../wrangler.toml', import.meta.url);
 const productionSource = await readFile(configUrl, 'utf8');
 
@@ -52,4 +54,14 @@ test('unsafe quotas, changed counter namespaces and disabled production safeguar
             assert.throws(() => loadProductionRuntimeConfig(path), message);
         });
     }
+});
+
+test('the top-level Miniflare used by test:runtime is the exact version Wrangler pins', () => {
+    // A drifted pin installs a second workerd and runs the native runtime tests on an older
+    // workerd than the one Wrangler bundles and deploys with.
+    assert.equal(
+        require('miniflare/package.json').version,
+        require('wrangler/package.json').dependencies.miniflare,
+        'Update the miniflare devDependency together with wrangler'
+    );
 });

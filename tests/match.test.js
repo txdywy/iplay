@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import {
     findExactMatch,
-    findBestMatch,
     normalizeSearchText,
     pickBestTmdbMatch,
     rankTmdbCandidates,
@@ -57,17 +56,11 @@ test('selects an exact or loose title when TMDB match scores are unavailable', (
     ], '流浪地球');
     assert.equal(exact.id, 1);
 
-    const loose = findBestMatch([
+    const loose = pickBestTmdbMatch([
         { id: 1, title: 'Dune: Part Two' },
         { id: 2, title: 'Dune' }
-    ], 'Dune: Part', item => item.title);
+    ], 'Dune: Part');
     assert.equal(loose.id, 1);
-});
-
-test('supplementary title matching rejects unrelated and empty titles', () => {
-    assert.equal(findBestMatch([{ title: 'Unrelated' }], 'Dune', item => item.title), null);
-    assert.equal(findBestMatch([{ title: '' }], 'Dune', item => item.title), null);
-    assert.equal(findBestMatch([{ title: 'Dune' }], '', item => item.title), null);
 });
 
 test('exact title matching accepts alternate canonical titles without accepting prefixes', () => {

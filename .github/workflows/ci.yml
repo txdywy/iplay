@@ -59,13 +59,9 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-          cache: npm
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Chrome
-        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
-
+      # The smoke runner imports only Node built-ins and serves the committed assets,
+      # so it needs no npm ci; it drives the runner image's preinstalled Google Chrome
+      # (set CHROME_BIN to test a different build).
       - name: Run browser smoke
         run: npm run test:browser:ci

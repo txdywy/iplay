@@ -184,10 +184,6 @@ function isDuplicateUpdate(updateId) {
     return false;
 }
 
-export function resetSeenTelegramUpdates() {
-    seenUpdates.clear();
-}
-
 /**
  * POST /telegram/setup registers the webhook and command menu.
  * Authenticate with a separate operator secret so the bot token stays server-side.

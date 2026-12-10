@@ -34,25 +34,6 @@ function getCandidateTitle(item) {
     return [item?.title, item?.originalTitle].filter(Boolean);
 }
 
-export function findBestMatch(results, query, titleFn) {
-    if (!Array.isArray(results) || results.length === 0) return null;
-
-    const exact = findExactMatch(results, query, titleFn);
-    if (exact) return exact;
-
-    const normalizedQuery = normalizeSearchText(query);
-    if (!normalizedQuery) return null;
-
-    const loose = results.find(item => {
-        const normalizedTitle = normalizeSearchText(titleFn(item));
-        return normalizedTitle.length >= 2 && normalizedQuery.length >= 2
-            && (normalizedTitle.includes(normalizedQuery) || normalizedQuery.includes(normalizedTitle));
-    });
-    if (loose) return loose;
-
-    return null;
-}
-
 export function findExactMatch(results, queries, titleFn) {
     if (!Array.isArray(results) || results.length === 0) return null;
 

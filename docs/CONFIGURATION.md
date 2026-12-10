@@ -116,7 +116,7 @@ period = 60
 | `compatibility_date` | `2026-10-01` | Cloudflare Workers runtime compatibility date. Determines which runtime APIs are available. |
 | `API_RATE_LIMITER` | `60 / 60s` | Cloudflare Rate Limiting binding for ordinary API routes. The namespace ID is `1001`. |
 | `RESOURCE_RATE_LIMITER` | `10 / 60s` | Cloudflare Rate Limiting binding for `/api/resource`, whose upstream fan-out is more expensive. The namespace ID is `1002`. |
-| `QUARK_STATUS_RATE_LIMITER` | `30 / 60s` | Rate Limiting binding for `/api/resource/quark-status`, which a long result list calls in batches of 12. The namespace ID is `1003`; without it the route shares `RESOURCE_RATE_LIMITER`. |
+| `QUARK_STATUS_RATE_LIMITER` | `30 / 60s` | Rate Limiting binding for `/api/resource/quark-status`, which a long result list calls in batches of 8 (the Worker accepts up to 12). The namespace ID is `1003`; without it the route shares `RESOURCE_RATE_LIMITER`. |
 
 Limits are counted per client IPv4 address, and per /64 prefix for IPv6 clients, which usually hold a whole /64.
 
