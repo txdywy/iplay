@@ -217,8 +217,22 @@ test('the share coordinator atomically reserves slots and releases a completed o
     const reservations = await Promise.all([reserve(), reserve(), reserve()]);
     assert.equal(reservations.filter(Boolean).length, 2);
     assert.equal(await reserve(), null);
-    await share.fetch('https://local.test/', { method: 'DELETE', body: reservations.find(Boolean) });
+    await share.fetch('https://local.test/settle', { method: 'POST', body: JSON.stringify({ reservation: reservations.find(Boolean), outcome: 'release' }) });
     assert.equal(typeof await reserve(), 'string');
+});
+
+test('callers that sent the same wrong listed code at once hold one slot between them', async t => {
+    const share = testQuarkAttempts(t).getByName('raced-share');
+    const call = (action, body) => share.fetch(`https://local.test/${action}`, { method: 'POST', body: JSON.stringify({ listed: true, ...body }) });
+    const reserve = async code => (await (await call('reserve', { code })).json()).reservation;
+    // Four visitors reserve the newest listed code before any refusal lands.
+    const raced = await Promise.all([1, 2, 3, 4].map(() => reserve('bad1')));
+    assert.equal(raced.filter(Boolean).length, 4);
+    for (const reservation of raced) await call('settle', { reservation, code: 'bad1', outcome: 'refused' });
+    assert.deepEqual(await (await call('reserve', { code: 'bad1' })).json(), { reservation: null, known: 'refused' }, 'the refused code is not sent again');
+    assert.equal(typeof await reserve('good'), 'string', 'the other listed code can still be checked');
+    assert.ok(await reserve('code3') && await reserve('code4'));
+    assert.equal(await reserve('code5'), null, 'distinct codes are still capped');
 });
 
 test('an attempt Quark never answered holds its slot for ten minutes, not the hour', async t => {
@@ -231,7 +245,7 @@ test('an attempt Quark never answered holds its slot for ten minutes, not the ho
     const unanswered = await reserve();
     const refused = await reserve();
     assert.equal(await reserve(), null);
-    await share.fetch(endpoint, { method: 'PATCH', body: unanswered });
+    await share.fetch(`${endpoint}settle`, { method: 'POST', body: JSON.stringify({ reservation: unanswered, outcome: 'unanswered' }) });
     now += 11 * 60_000;
     assert.equal(typeof await reserve(), 'string', 'the unanswered slot is free after ten minutes');
     assert.equal(await reserve(), null, 'the refused one is still held');

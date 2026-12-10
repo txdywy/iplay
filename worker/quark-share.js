@@ -135,7 +135,9 @@ async function passcodeKey(passcode) {
  * it is submitted once, unless the share has already refused
  * the allowed passcodes this hour; success is `passcodeVerified`. `listed`
  * marks a passcode the Worker itself listed for the share, which is checked
- * from its own allowance (see quark-attempts.js).
+ * from its own allowance (see quark-attempts.js). `needsPasscode` says Quark
+ * has just asked for a passcode for this share in the same check, so the
+ * passwordless token request is not repeated before submitting `passcode`.
  * Every request is bounded by `deadline` when one is given; a step that would
  * start after it is skipped and the check is inconclusive.
  * `cache: false` skips the per-share cache, for a caller that caches its own
@@ -152,7 +154,7 @@ export async function probeQuarkShare(id, ctx, options = {}) {
     return result;
 }
 
-async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, listing = false, budget = null, attempts, timeoutMs = CHECK_TIMEOUT_MS, deadline = null, cache = true } = {}) {
+async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, listing = false, needsPasscode = false, budget = null, attempts, timeoutMs = CHECK_TIMEOUT_MS, deadline = null, cache = true } = {}) {
     const extended = Boolean(passcode) || listing;
     const passwordHash = await passcodeKey(passcode);
     const cacheKey = extended
@@ -166,7 +168,8 @@ async function probeQuarkShareOnce(id, ctx, { passcode = '', listed = false, lis
 
         const firstTimeout = stepTimeout();
         if (firstTimeout === null) return { status: undefined, failure: 'deadline' };
-        const first = await requestShareToken(id, '', budget, firstTimeout).catch(error => ({ failure: describeCheckFailure(error) }));
+        const first = needsPasscode && passcode ? { ok: false, data: { code: 41008 } }
+            : await requestShareToken(id, '', budget, firstTimeout).catch(error => ({ failure: describeCheckFailure(error) }));
         let status = classifyToken(first);
         let tokenData = first?.data;
         let passcodeVerified = false;

@@ -212,6 +212,86 @@ async function upstream(request) {
     throw new Error(`Unexpected runtime-test upstream: ${url.hostname}${url.pathname}`);
 }
 
+// The shared Durable Object class on native SQLite storage. The probe moves
+// its isolate's clock to each scheduled alarm and runs it at once.
+const storageProbe = { type: 'ESModule', path: join(workerDirectory, 'runtime-storage-probe.js'), contents: `
+import { WpzyCacheSession } from './wpzy-cache.js';
+const realNow = Date.now.bind(Date);
+let offset = 0;
+Date.now = () => realNow() + offset;
+export class RuntimeStorageProbe extends WpzyCacheSession {
+    async fetch(request) {
+        const url = new URL(request.url);
+        if (url.hostname !== 'probe.internal') return super.fetch(request);
+        if (url.pathname === '/alarm') {
+            const at = await this.state.storage.getAlarm();
+            if (at === null) return new Response('no alarm', { status: 409 });
+            if (!url.searchParams.has('early')) offset += Math.max(0, at - Date.now());
+            await this.alarm();
+        }
+        const tables = this.state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray()
+            .map(row => row.name).filter(name => !name.startsWith('_cf_')).sort();
+        return Response.json({ tables, alarm: await this.state.storage.getAlarm(), now: Date.now() });
+    }
+}
+export default { fetch: () => new Response(null, { status: 404 }) };
+` };
+
+async function checkNativeStorageCleanup() {
+    const probeRuntime = new Miniflare(convertV4MiniflareOptions({
+        modules: [storageProbe, ...modules], modulesRoot: root,
+        compatibilityDate: productionConfig.compatibilityDate, compatibilityFlags: productionConfig.compatibilityFlags,
+        durableObjects: { PROBE: { className: 'RuntimeStorageProbe', useSQLite: true } }
+    }));
+    try {
+        const namespace = await probeRuntime.getDurableObjectNamespace('PROBE');
+        const object = name => {
+            const stub = namespace.get(namespace.idFromName(name));
+            const call = async (url, method = 'GET', body) => {
+                const response = await stub.fetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+                assert.ok(response.ok, `${method} ${url}: ${response.status}`);
+                return response.status === 204 ? null : response.json();
+            };
+            return {
+                call,
+                state: () => call('https://probe.internal/'),
+                // Runs alarms until the object's storage is gone.
+                async drain() {
+                    for (let round = 0; round < 5 && (await this.state()).tables.length; round += 1) await call('https://probe.internal/alarm');
+                    const { tables, alarm } = await this.state();
+                    return { tables, alarm };
+                }
+            };
+        };
+        const snapshotUrl = 'https://aggregate-snapshot.internal/snapshot';
+
+        const readOnly = object('aggregate:runtime-read-only');
+        await readOnly.call(snapshotUrl);
+        const touched = await readOnly.state();
+        assert.deepEqual(touched.tables, ['aggregate_snapshot']);
+        assert.ok(touched.alarm > touched.now, 'a read alone arms the cleanup');
+        assert.deepEqual(await readOnly.drain(), { tables: [], alarm: null });
+
+        const published = object('aggregate:runtime-published');
+        const { revision } = await published.call(snapshotUrl);
+        const ticket = await published.call('https://aggregate-snapshot.internal/begin', 'POST');
+        assert.equal(await published.call(snapshotUrl, 'PUT', { generation: ticket, expectedRevision: revision, expiresAt: (await published.state()).now + 60_000, snapshot: { unchecked: 0 } }), true);
+        const stale = await published.call('https://aggregate-snapshot.internal/begin', 'POST');
+        assert.deepEqual((await published.call('https://probe.internal/alarm?early')).tables, ['aggregate_snapshot'], 'a live snapshot is kept');
+        assert.deepEqual(await published.drain(), { tables: [], alarm: null });
+        assert.ok((await published.call(snapshotUrl)).revision > stale, 'a recreated object starts above every earlier ticket');
+        assert.equal(await published.call(snapshotUrl, 'PUT', { generation: stale, expectedRevision: null, expiresAt: (await published.state()).now + 600_000, snapshot: {} }), false);
+
+        const share = object('quark-share:runtime-cleanup');
+        const { reservation } = await share.call('https://quark-attempts.internal/reserve', 'POST', { code: 'a1b2c3d4e5f6', listed: true });
+        await share.call('https://quark-attempts.internal/settle', 'POST', { reservation, code: 'a1b2c3d4e5f6', listed: true, outcome: 'refused' });
+        assert.deepEqual((await share.call('https://probe.internal/alarm?early')).tables, ['attempts', 'listed_attempts', 'outcomes'], 'live attempts are kept');
+        assert.deepEqual(await share.drain(), { tables: [], alarm: null });
+    } finally {
+        await probeRuntime.dispose();
+    }
+}
+
 const options = {
     modules, modulesRoot: root, bindings, ratelimits, outboundService: upstream,
     durableObjects: productionConfig.durableObjects,
@@ -236,7 +316,7 @@ try {
     const reserve = async () => (await (await share.fetch('https://quark-attempts.internal/', { method: 'POST' })).json()).reservation;
     const reservations = await Promise.all([reserve(), reserve(), reserve()]);
     assert.equal(reservations.filter(Boolean).length, 2);
-    await share.fetch('https://quark-attempts.internal/', { method: 'DELETE', body: reservations.find(Boolean) });
+    await share.fetch('https://quark-attempts.internal/settle', { method: 'POST', body: JSON.stringify({ reservation: reservations.find(Boolean), outcome: 'release' }) });
     assert.equal(typeof await reserve(), 'string');
     checks.push('native-quark-attempt-coordination');
 
@@ -620,6 +700,9 @@ try {
     assert.equal(unavailable.status, 503);
     assert.equal(unavailable.headers.get('cache-control'), 'no-store');
     checks.push('production-fails-closed-without-bindings');
+
+    await checkNativeStorageCleanup();
+    checks.push('native-durable-storage-cleanup');
 
     console.log(JSON.stringify({ workerRuntime: 'passed', release: RELEASE_VERSION, checks }));
 } finally {

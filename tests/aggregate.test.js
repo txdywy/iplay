@@ -200,6 +200,8 @@ test('duplicate results preserve a valid alternate passcode and accept decimal r
     assert.equal(share.passcodeVerified, true);
     assert.equal(share.source, 'tg:chan1');
     assert.deepEqual(world.calls.token.filter(call => call.id === 'protected' && call.passcode).map(call => call.passcode), ['old1', 'ok12']);
+    assert.deepEqual(world.calls.token.filter(call => call.id === 'protected').map(call => call.passcode), ['', 'old1', 'ok12'],
+        'the alternate is submitted without asking Quark again whether the share needs a passcode');
     assert.ok(!world.calls.token.some(call => call.id.startsWith('sequel')));
 });
 
@@ -655,6 +657,35 @@ test('continuing aggregate verification preserves confirmed shares and advances 
     assert.ok(world.calls.token.every(call => !checked.has(call.id)));
     assert.equal(world.calls.pansou.length, 1);
     assert.equal(next.state, undefined);
+});
+
+test('a snapshot cut short only by the request budget is kept, and a later resume continues it', async t => {
+    const items = Array.from({ length: 24 }, (_, i) => post(`budget-${i}`, '测试剧 (2023)'));
+    const world = mockWorld(t, { pansou: items, shares: Object.fromEntries(items.map((_, i) => [`budget-${i}`, { entries: ['测试剧.mkv'] }])) });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    // Like the Cache API, an entry is gone once its max-age has passed.
+    const stored = new Map();
+    globalThis.caches = { default: {
+        async match(key) {
+            const entry = stored.get(key.url);
+            return entry && entry.expires > now ? entry.response.clone() : undefined;
+        },
+        async put(key, response) {
+            const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get('Cache-Control'))?.[1] || 0);
+            stored.set(key.url, { response, expires: now + maxAge * 1000 });
+        }
+    } };
+    const first = await (await aggregate(world)).json();
+    assert.ok(first.meta.unchecked > 0);
+    assert.ok(first.meta.cacheExpiresAt - now > 300_000, 'a new search would leave the same shares unchecked');
+    const checked = new Set(world.calls.token.map(call => call.id));
+    world.calls.token.length = 0;
+    now += 150_000;
+    const resumed = await (await aggregate(world, '测试剧', { extra: '&id=1&type=tv&year=2023&resume=1' })).json();
+    assert.equal(resumed.meta.unchecked, 0);
+    assert.ok(world.calls.token.length > 0 && world.calls.token.every(call => !checked.has(call.id)), 'the first batch is not checked again');
+    assert.equal(world.calls.pansou.length, 1);
 });
 
 test('ordinary words in a film title do not hide it as a novel', async t => {
