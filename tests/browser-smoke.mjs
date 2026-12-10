@@ -91,6 +91,14 @@ async function waitFor(expression, timeoutMs = 5000) {
     throw new Error(`Timed out waiting for: ${expression}; browser exceptions: ${JSON.stringify(browserExceptions)}`);
 }
 
+// Scroll-driven animations (the section reveal uses animation-timeline:
+// view()) refresh only on a rendering update. After a scroll, wait two frames
+// before measuring positions so geometry is not read against a stale reveal
+// transform from before the scroll.
+function nextFrames() {
+    return evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true });
+}
+
 await command('Page.enable');
 await command('Runtime.enable');
 await command('Network.enable');
@@ -954,7 +962,7 @@ async function runHeroArtworkFlow() {
             await waitFor(thumbnail
                 ? "performance.getEntriesByType('resource').some(entry => entry.name.includes('/w92/audit-actor-hero-poster.jpg'))"
                 : "document.querySelector('#showCover').currentSrc.includes('audit-actor-hero-poster') && document.querySelector('#showCover').complete");
-            await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true });
+            await nextFrames();
             assert.equal(await evaluate(houseTint), true, 'late artwork must not tint the home page');
             assert.equal(thumbnailsSince(before), Number(thumbnail), 'the home page must not start sampling a late poster');
         } finally {
@@ -2366,6 +2374,7 @@ async function runResourceKeyboardAndLongTitleFlow() {
         button.scrollIntoView({ block: 'center' });
         button.focus({ preventScroll: true });
     })()`);
+    await nextFrames();
     const beforeExpand = await evaluate('scrollY');
     await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
     await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -2379,9 +2388,10 @@ async function runResourceKeyboardAndLongTitleFlow() {
     assert.equal(await evaluate("document.activeElement === document.querySelectorAll('#quarkUrlList a')[6].closest('li').querySelector('.link-copy')"), true,
         'the next Tab must reach the new share password control in reading order');
 
+    await evaluate("Array.from(document.querySelectorAll('#quarkUrlList button')).find(item => item.textContent === '收起列表').scrollIntoView({ block: 'center' })");
+    await nextFrames();
     const collapseTop = await evaluate(`(() => {
         const button = Array.from(document.querySelectorAll('#quarkUrlList button')).find(item => item.textContent === '收起列表');
-        button.scrollIntoView({ block: 'center' });
         button.focus({ preventScroll: true });
         return button.getBoundingClientRect().top;
     })()`);
