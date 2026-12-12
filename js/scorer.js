@@ -161,21 +161,40 @@ function getRatingLabel(source) {
 // `weight` shrink a rating from few votes toward a typical one (a Bayesian
 // average); `popular` is the count that earns most of the heat score;
 // `phenomenal` and `niche` decide the labels.
+//
+// TMDB's audience is mostly outside China, so a Chinese-language title there
+// has a tiny fraction of the votes it has on Douban (繁花: 71 on TMDB, hundreds
+// of thousands on Douban). Judged on the general TMDB scale such a title looks
+// obscure and its rating is shrunk hard toward the prior. When Douban is
+// unavailable, `tmdbChinese` judges it against other Chinese titles on TMDB.
 const SOURCE_CALIBRATION = {
     tmdb: { prior: 6.5, weight: 40, popular: 5000, phenomenal: 10000, niche: 50 },
+    tmdbChinese: { prior: 7.0, weight: 10, popular: 150, phenomenal: 500, niche: 5 },
     douban: { prior: 7.0, weight: 300, popular: 100000, phenomenal: 300000, niche: 3000 }
 };
+
+// TMDB language codes: "zh" for Mandarin and other Chinese, "cn" for Cantonese.
+const CHINESE_LANGUAGES = new Set(['zh', 'cn']);
+
+export function isChineseLanguage(code) {
+    return typeof code === 'string' && CHINESE_LANGUAGES.has(code.trim().toLowerCase());
+}
+
+function getCalibration(source, originalLanguage) {
+    if (source === 'douban') return SOURCE_CALIBRATION.douban;
+    return isChineseLanguage(originalLanguage) ? SOURCE_CALIBRATION.tmdbChinese : SOURCE_CALIBRATION.tmdb;
+}
 
 function formatVotes(votes) {
     return votes >= 10000 ? `${Math.floor(votes / 10000)}万+人评价` : `${votes}人评价`;
 }
 
 export function calculateRecommendationScore(data = {}) {
-    const { rating, votes, genres, hasWiki, source } = data;
+    const { rating, votes, genres, hasWiki, source, originalLanguage } = data;
     const preferenceWeights = getPreferenceWeights();
     const report = { pros: [], cons: [] };
     const ratingLabel = getRatingLabel(source);
-    const calibration = SOURCE_CALIBRATION[source] || SOURCE_CALIBRATION.tmdb;
+    const calibration = getCalibration(source, originalLanguage);
     const numericRating = Number(rating);
     const rawRating = Number.isFinite(numericRating) && numericRating > 0
         ? Math.min(10, numericRating)

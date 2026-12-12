@@ -1098,6 +1098,7 @@ function buildTmdbViewModel(candidate, tmdbDetail, wikiResult, posterResult) {
         genres: normalizeGenres(source.genres),
         rating: source.tmdbRating ?? candidate?.tmdbRating ?? 0,
         votes: source.tmdbVotes ?? candidate?.tmdbVotes ?? candidate?.votes ?? 0,
+        originalLanguage: source.originalLanguage || candidate?.originalLanguage || null,
         posterUrl: pickSafeImageUrl(
             source.poster,
             candidate?.poster,
@@ -2453,7 +2454,8 @@ function renderScore(data, sourceLabel) {
         genres: data.genres,
         hasWiki: data.hasWiki,
         summary: data.summary,
-        source: data.source
+        source: data.source,
+        originalLanguage: data.originalLanguage
     });
 
     const labelInfo = getRecommendationLabel(scoreData.score);
@@ -2615,7 +2617,8 @@ function renderViewModelScore(viewModel) {
         genres: viewModel.genres,
         hasWiki: viewModel.overviewSource === 'ZH.WIKIPEDIA',
         summary: viewModel.summary,
-        source: douban ? 'douban' : 'tmdb'
+        source: douban ? 'douban' : 'tmdb',
+        originalLanguage: viewModel.originalLanguage
     }, douban ? '豆瓣' : 'TMDB');
 }
 
