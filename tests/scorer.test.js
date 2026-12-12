@@ -149,3 +149,48 @@ test('vote thresholds follow each source\'s scale', () => {
     const wiki = calculateRecommendationScore({ rating: 7.5, votes: 500, hasWiki: true, summary, source: 'tmdb' });
     assert.ok(wiki.report.pros.includes('有中文维基百科条目'));
 });
+
+test('a Chinese title judged on TMDB alone is measured against other Chinese titles there', () => {
+    const summary = 'A sufficiently detailed summary.';
+    const base = { rating: 8.0, votes: 71, genres: ['剧情'], hasWiki: true, summary, source: 'tmdb' };
+    // 繁花 when Douban is unavailable: TMDB 8.0 from 71 votes.
+    const general = calculateRecommendationScore(base);
+    const mandarin = calculateRecommendationScore({ ...base, originalLanguage: 'zh' });
+    const cantonese = calculateRecommendationScore({ ...base, originalLanguage: 'cn' });
+    assert.ok(general.score < 70, 'the general TMDB scale reads 71 votes as obscure');
+    assert.ok(mandarin.score >= 70, `a well-rated Chinese hit stays worth watching, got ${mandarin.score}`);
+    assert.equal(cantonese.score, mandarin.score);
+    const english = calculateRecommendationScore({ ...base, originalLanguage: 'en' });
+    assert.equal(english.score, general.score, 'other languages keep the general TMDB scale');
+    // Douban, when it answers, still wins.
+    const douban = calculateRecommendationScore({ ...base, rating: 8.7, votes: 500000, source: 'douban', originalLanguage: 'zh' });
+    assert.ok(douban.score > mandarin.score);
+    // A Douban rating is never re-scaled as a TMDB one.
+    assert.equal(
+        calculateRecommendationScore({ ...base, source: 'douban', votes: 5000, originalLanguage: 'zh' }).score,
+        calculateRecommendationScore({ ...base, source: 'douban', votes: 5000 }).score
+    );
+});
+
+test('the Chinese TMDB scale still shrinks a handful of votes and flags weak ratings', () => {
+    const summary = 'A sufficiently detailed summary.';
+    const fewVotes = calculateRecommendationScore({ rating: 9.5, votes: 3, summary, source: 'tmdb', originalLanguage: 'zh' });
+    const manyVotes = calculateRecommendationScore({ rating: 9.5, votes: 300, summary, source: 'tmdb', originalLanguage: 'zh' });
+    assert.ok(fewVotes.score < manyVotes.score);
+    assert.ok(fewVotes.report.cons.some(reason => reason.includes('评价人数少')));
+    assert.ok(!fewVotes.report.pros.some(reason => reason.includes('极高')));
+    const weak = calculateRecommendationScore({ rating: 6.0, votes: 200, summary, source: 'tmdb', originalLanguage: 'zh' });
+    assert.ok(weak.report.cons.some(reason => reason.includes('评分较低')));
+    const hit = calculateRecommendationScore({ rating: 8.2, votes: 800, summary, source: 'tmdb', originalLanguage: 'zh' });
+    assert.ok(hit.report.pros.some(reason => reason.startsWith('现象级热度')));
+    assert.equal(scorer.isChineseLanguage(' ZH '), true);
+    assert.equal(scorer.isChineseLanguage('ja'), false);
+    assert.equal(scorer.isChineseLanguage(null), false);
+});
+
+test('TMDB search candidates carry their original language for scoring', async () => {
+    const { normalizeTmdbItem } = await import('../worker/tmdb.js');
+    const item = normalizeTmdbItem({ id: 1, media_type: 'tv', name: '繁花', original_language: 'zh', vote_average: 8, vote_count: 71 });
+    assert.equal(item.originalLanguage, 'zh');
+    assert.equal(normalizeTmdbItem({ id: 2, media_type: 'movie', title: 'X' }).originalLanguage, null);
+});

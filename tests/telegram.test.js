@@ -895,3 +895,12 @@ test('a group command addressed to this bot by name is answered', async t => {
     assert.ok(replies.length > 0);
     assert.equal(replies[0].body.reply_parameters.message_id, 1);
 });
+
+test('the bot scores a Chinese title on the Chinese TMDB scale', async () => {
+    const { buildDetailCaption } = await import('../worker/telegram.js');
+    const detail = { title: '繁花', mediaType: 'tv', year: '2023', genres: ['剧情'], tmdbRating: 8.0, tmdbVotes: 71, summary: '一部讲述上海往事的电视剧，故事完整。' };
+    const score = text => Number(/推荐指数 <b>(\d+)<\/b>/.exec(text)[1]);
+    const chinese = score(buildDetailCaption({ ...detail, originalLanguage: 'zh' }, null, { hasWiki: true }));
+    const unknown = score(buildDetailCaption(detail, null, { hasWiki: true }));
+    assert.ok(chinese > unknown, `${chinese} should beat ${unknown}`);
+});

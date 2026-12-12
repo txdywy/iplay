@@ -1414,7 +1414,7 @@ test('Douban detail rejects challenge and empty successful pages without caching
 
         if (name === 'challenge') {
             assert.equal(response.status, 503);
-            assert.equal(response.headers.get('retry-after'), '1800');
+            assert.equal(response.headers.get('retry-after'), '21600');
         } else {
             assert.equal(response.status, 502);
             assert.match((await response.json()).error, /Douban returned/);
@@ -1449,7 +1449,7 @@ test('a Douban 403 opens a short circuit that skips later upstream detail reques
     const second = await call(1002);
     assert.equal(second.status, 503);
     assert.equal(upstreamCalls, 1, 'the block applies to every subject until it expires');
-    assert.equal(cache.get('https://douban-detail-cache.local/blocked').headers.get('cache-control'), 'public, max-age=1800');
+    assert.equal(cache.get('https://douban-detail-cache.local/blocked').headers.get('cache-control'), 'public, max-age=21600');
 });
 
 test('selected person lookup rejects an invalid TMDB person payload before caching', async t => {

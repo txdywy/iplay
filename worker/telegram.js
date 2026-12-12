@@ -772,7 +772,8 @@ export function buildDetailCaption(detail, season = null, { hasWiki = false } = 
         genres,
         hasWiki,
         summary: detail.summary,
-        source: "tmdb"
+        source: "tmdb",
+        originalLanguage: detail.originalLanguage
     });
     const label = getRecommendationLabel(score.score).label;
     const title = detail.title || detail.originalTitle || "未命名";

@@ -150,9 +150,10 @@ export function extractDoubanAliasQueries(data, originalQuery, year) {
 }
 
 // Douban rejects Worker requests for subject pages with 403 or a challenge.
-// Respect the block: remember it briefly so later views fail fast instead of
-// spending another upstream request on every detail page.
-const DOUBAN_BLOCK_TTL_SECONDS = 1800;
+// Respect the block: remember it so later views fail fast instead of spending
+// another upstream request (out of the free plan's 50) on every detail page.
+// The block has lasted for days, so recheck a few times a day, not hourly.
+const DOUBAN_BLOCK_TTL_SECONDS = 21600;
 
 const doubanBlockKey = () => new Request("https://douban-detail-cache.local/blocked");
 

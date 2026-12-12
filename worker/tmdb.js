@@ -168,6 +168,7 @@ export function normalizeTmdbItem(item, mediaTypeOverride = null, match = null) 
         tmdbRating: toFiniteMetric(item.vote_average),
         tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(item.vote_count, 0))),
         popularity: Math.max(0, toFiniteMetric(item.popularity, 0)),
+        originalLanguage: typeof item.original_language === "string" ? item.original_language : null,
         imdbId: null
     };
 
