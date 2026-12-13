@@ -1,4 +1,4 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.96';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.97';
 import {
     calculateRecommendationScore,
     getRecommendationLabel,
@@ -6,21 +6,21 @@ import {
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.96';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.96';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.96';
-import { RELEASE_VERSION } from './release.js?v=1.0.96';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.96';
+} from './scorer.js?v=1.0.97';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.97';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.97';
+import { RELEASE_VERSION } from './release.js?v=1.0.97';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.97';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.96';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.96';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.96';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.96';
+} from './match.js?v=1.0.97';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.97';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.97';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.97';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -364,6 +364,25 @@ function renderActorCreditList(newCredits = null) {
         state.renderedGroups = new Map();
     }
     const credits = append ? newCredits : state.loadedCredits;
+    if (!append && !state.mediaType && state.sort !== 'rating') {
+        const picks = credits.filter(item => item.tmdbVotes >= 100 && item.tmdbRating >= 7 && !/^(Self|Archival Footage)/i.test(item.character || ''))
+            .sort((a, b) => b.tmdbRating - a.tmdbRating || b.tmdbVotes - a.tmdbVotes).slice(0, 4);
+        if (picks.length >= 2) {
+            const highlights = document.createElement('div');
+            highlights.className = 'actor-picks';
+            const label = document.createElement('strong');
+            label.textContent = '高分作品';
+            highlights.append(label);
+            for (const item of picks) {
+                const button = document.createElement('button');
+                button.className = 'quick-chip';
+                button.textContent = item.title;
+                button.onclick = () => els.actorCreditList.querySelector(`[data-media-id="${Number(item.id)}"][data-media-type="${item.mediaType === 'tv' ? 'tv' : 'movie'}"]`)?.click();
+                highlights.append(button);
+            }
+            els.actorCreditList.append(highlights);
+        }
+    }
 
     const groups = [
         { mediaType: 'tv', label: '电视剧' },
@@ -397,7 +416,7 @@ function renderActorCreditList(newCredits = null) {
         items.forEach(credit => fragment.appendChild(createActorCreditCard(credit, state.query, state.searchId, state.searchOptions)));
         rendered.grid.appendChild(fragment);
         rendered.size += items.length;
-        rendered.count.textContent = String(rendered.size).padStart(2, '0');
+        rendered.count.textContent = `${rendered.size} / ${state.counts?.[group.mediaType] || rendered.size}`;
     });
 
     if (state.loadedCredits.length === 0 && !state.loading) {
@@ -641,14 +660,6 @@ function candidateTypeLabel(candidate) {
     return '影视';
 }
 
-function candidateMatchLabel(candidate) {
-    const confidence = String(candidate?.matchConfidence || '').toLowerCase();
-    if (confidence === 'high') return '高匹配';
-    if (confidence === 'medium') return '需确认';
-    if (confidence === 'low') return '低匹配';
-    return '候选结果';
-}
-
 const DEFAULT_PAGE_TITLE = 'iPlay · 沉浸式观影指南';
 
 // The tab, history and bookmarks name the title or person on screen.
@@ -691,12 +702,6 @@ function renderCandidatePicker(candidates, query, onSelect) {
             season ? `第 ${season} 季` : null,
             rating !== null && rating > 0 ? `TMDB ${formatRating(rating)}` : null].filter(Boolean).join(' · ');
 
-        const score = Number(candidate.matchScore);
-        const scoreText = Number.isFinite(score) ? `匹配度 ${Math.round(score * 100)}%` : candidateMatchLabel(candidate);
-        const scoreNode = document.createElement('span');
-        scoreNode.className = 'candidate-match';
-        scoreNode.textContent = scoreText;
-
         // A poster tells same-name works apart faster than year and type.
         const posterUrl = toSafeHttpUrl(candidate.poster);
         const poster = document.createElement(posterUrl ? 'img' : 'span');
@@ -717,7 +722,6 @@ function renderCandidatePicker(candidates, query, onSelect) {
         text.appendChild(title);
         if (originalTitle) text.appendChild(originalTitle);
         text.appendChild(meta);
-        text.appendChild(scoreNode);
         button.appendChild(poster);
         button.appendChild(text);
         button.addEventListener('click', () => onSelect(candidate));
@@ -1293,6 +1297,19 @@ function renderSynopsis(sourceLabel, text) {
         body.className = 'whitespace-pre-wrap';
         body.textContent = text;
         els.wikiSummary.appendChild(body);
+        if (text.length > 90) {
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'summary-toggle';
+            const expand = expanded => {
+                body.classList.toggle('summary-short', !expanded);
+                toggle.textContent = expanded ? '收起简介' : '展开完整简介';
+                toggle.setAttribute('aria-expanded', String(expanded));
+            };
+            expand(false);
+            toggle.onclick = () => expand(body.classList.contains('summary-short'));
+            els.wikiSummary.appendChild(toggle);
+        }
     } else {
         const empty = document.createElement('span');
         empty.className = 'text-cinema-400 italic';
@@ -1644,7 +1661,13 @@ function runQuarkChecks(rows, signal, allowNewChecks) {
             continue;
         }
         void check.result.then(outcome => {
-            if (signal.aborted || !row.badge.isConnected) return;
+            if (signal.aborted) return;
+            if (!row.badge.isConnected) {
+                if (resourceFilter === 'available') {
+                    for (const id of RESOURCE_LIST_IDS) scheduleResourceRanking(els[id]);
+                }
+                return;
+            }
             paintQuarkBadge(row.badge, outcome);
             scheduleResourceRanking(row.badge.closest('.link-list'));
             if (check.needsRetry && !check.retried) scheduleQuarkRecheck(verification, row, signal);
@@ -1735,7 +1758,7 @@ function rerenderResourceLists(revealFocusIn = null, starsChanged = false) {
 }
 
 function setResourceFilter(value) {
-    resourceFilter = value === 'unopened' ? 'unopened' : 'all';
+    resourceFilter = ['unopened', 'starred', 'available'].includes(value) ? value : 'all';
     try {
         window.localStorage.setItem(RESOURCE_FILTER_KEY, resourceFilter);
     } catch {
@@ -1832,7 +1855,7 @@ function scheduleResourceRanking(container) {
             return;
         }
         const render = linkListRenders.get(container);
-        if (render && rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index])) {
+        if (render && ((resourceFilter === 'available' && render.availableCount !== render.safeItems.filter(render.isAvailable).length) || rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index]))) {
             renderLinkCards(container, render.items, render.options, false, false);
         }
     }, RESOURCE_RANK_SETTLE_MS));
@@ -1883,14 +1906,26 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
     // the list is filtered or expanded.
     safeItems.forEach((item, index) => { item._position = index + 1; });
 
-    const shownItems = resourceFilter === 'unopened'
-        ? safeItems.filter(item => !openedLinks.has(item.url))
-        : safeItems;
+    const isAvailable = item => {
+        const id = quarkShareId(item.url);
+        const key = quarkCheckKey({ id, password: formatQuarkCopyText(item) });
+        const outcome = quarkChecksBySignal.get(probeSignal)?.checks.get(key)?.outcome;
+        return id && !invalidResourceKey(item) && (outcome?.status || item.status) === 'available';
+    };
+    const renderState = linkListRenders.get(container);
+    renderState.isAvailable = isAvailable;
+    renderState.availableCount = safeItems.filter(isAvailable).length;
+    const shownItems = resourceFilter === 'unopened' ? safeItems.filter(item => !openedLinks.has(item.url)) : safeItems.filter(item => {
+        if (resourceFilter === 'starred') return starredLinks.has(item.url);
+        if (resourceFilter !== 'available') return true;
+        return isAvailable(item);
+    });
     if (shownItems.length === 0) {
         delete container.dataset.expanded;
         const li = document.createElement('li');
         li.className = 'link-filter-empty';
-        li.textContent = `本栏 ${safeItems.length} 条链接都已打开过`;
+        li.textContent = resourceFilter === 'starred' ? '本栏暂无星标'
+            : resourceFilter === 'available' ? '暂无已核验可用链接，切换到全部可查看更多' : `本栏 ${safeItems.length} 条链接都已打开过`;
         container.appendChild(li);
         if (focused) {
             li.tabIndex = -1;
@@ -1978,6 +2013,12 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             meta.textContent = [metaText(item), item._repostLabel].filter(Boolean).join(' · ');
 
             content.appendChild(title);
+            if (shareId) {
+                const open = document.createElement('span');
+                open.className = 'share-open';
+                open.textContent = '打开夸克网盘 ↗';
+                content.appendChild(open);
+            }
             content.appendChild(meta);
             if (contentsNode) content.appendChild(contentsNode);
 
@@ -2460,6 +2501,13 @@ function renderScore(data, sourceLabel) {
 
     const labelInfo = getRecommendationLabel(scoreData.score);
     els.recScore.textContent = scoreData.score;
+    const shortcut = document.getElementById('scoreShortcut');
+    shortcut.textContent = `iPlay 推荐 ${scoreData.score} ›`;
+    shortcut.onclick = () => {
+        const heading = document.getElementById('recommendationHeading');
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: 'center' });
+    };
     els.recLabel.textContent = labelInfo.label;
 
     const scoreClass = `text-4xl font-bold tabular-nums ${labelInfo.color}`;
@@ -2483,6 +2531,7 @@ function renderScore(data, sourceLabel) {
     const detailFrag = document.createDocumentFragment();
     [
         `来源 ${sourceLabel}`,
+        getPreferenceSettings().some(item => item.score !== item.defaultScore) ? '自定义偏好' : '默认偏好',
         `基础 ${scoreData.details.base}`,
         `热度 ${scoreData.details.heat}`,
         `偏好 ${scoreData.details.preference}`
@@ -2639,7 +2688,7 @@ function renderViewModel(viewModel, posterContext, { isUpdate = false } = {}) {
 
 function focusResultHeading() {
     requestAnimationFrame(() => {
-        if (userIsTypingElsewhere()) return;
+        if (userIsTypingElsewhere() || document.activeElement?.closest('.link-item')) return;
         if (els.title && typeof els.title.focus === 'function') {
             els.title.focus({ preventScroll: true });
         }
@@ -3472,6 +3521,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
     const candidateOptions = createCandidateRequestOptions(searchOptions);
     resourceLoadStarted = false;
     if (!retained) {
+        if (resourceFilter !== 'unopened') resourceFilter = 'all';
         resourceResultState = null;
         resetAggregateModule();
     }
@@ -3591,6 +3641,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
             }
             if (activeDetailState?.viewModel === viewModel) {
                 activeDetailState.detailConfirmed = true;
+                renderRecentWorks({ id: selectedCandidate.id, mediaType: selectedCandidate.mediaType, title: viewModel.title });
                 renderFavoriteToggle();
             }
             setSearchStatus(`已找到“${viewModel.title}”，详情已加载`);
@@ -4274,3 +4325,35 @@ els.actorSortToggle?.addEventListener('click', () => {
 renderQuickSearches();
 renderFavorites();
 void restoreUrlState();
+
+
+function renderRecentWorks(work) {
+    const panel = document.getElementById('recentWorks');
+    try {
+        const key = 'iplay_recent_works';
+        const parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
+        const items = (Array.isArray(parsed) ? [work, ...parsed] : [work])
+            .filter(item => item && Number.isSafeInteger(Number(item.id)) && ['movie', 'tv'].includes(item.mediaType) && typeof item.title === 'string');
+        const recent = items.filter((item, i) => items.findIndex(other => other.id === item.id && other.mediaType === item.mediaType) === i).slice(0, 5);
+        if (work) window.localStorage.setItem(key, JSON.stringify(recent));
+        panel.hidden = !recent.length;
+        const heading = document.createElement('h2');
+        heading.textContent = '最近查看';
+        panel.replaceChildren(heading);
+        for (const item of recent) {
+            const link = document.createElement('a');
+            link.href = '?' + new window.URLSearchParams({ id: item.id, type: item.mediaType, title: item.title });
+            link.textContent = item.title;
+            link.className = 'quick-chip';
+            panel.append(link);
+        }
+        const clear = document.createElement('button');
+        clear.textContent = '清除记录';
+        clear.onclick = () => {
+            panel.hidden = true;
+            window.localStorage.removeItem(key);
+        };
+        panel.append(clear);
+    } catch { panel.hidden = true; }
+}
+renderRecentWorks();
