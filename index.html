@@ -26,11 +26,12 @@
     <link rel="preconnect" href="https://image.tmdb.org">
     <link rel="preload" as="image" href="./assets/cinema-small.webp" media="not all and (min-width: 40rem)" fetchpriority="high">
     <link rel="preload" as="image" href="./assets/cinema.webp" media="(min-width: 40rem)" fetchpriority="high">
-    <link href="./css/output.css?v=1.0.96" rel="stylesheet">
+    <link href="./css/output.css?v=1.0.97" rel="stylesheet">
     <link rel="preconnect" href="https://iplayw.hackx64.eu.org" crossorigin>
     <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap">
     <link rel="stylesheet" media="print" data-deferred-style href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap">
-    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap"></noscript>
+    <section id="recentWorks" hidden aria-label="最近查看"></section>
+        <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap"></noscript>
 </head>
 <body>
     <a href="#mainContent" class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[60] focus:rounded-lg focus:bg-cinema-800 focus:p-3 focus:text-cinema-100">跳到主要内容</a>
@@ -66,7 +67,7 @@
             <div class="search-intro">
                 <p class="search-eyebrow">TMDB · 中文维基 · 夸克网盘</p>
                 <h1>今晚看什么<span>？</span></h1>
-                <p>搜索电影、剧集和演员，查看评分与网盘资源。</p>
+                <p>搜影视、查评分、找资源。</p>
             </div>
             <form id="searchForm" class="search-form" role="search" autocomplete="off">
                 <svg aria-hidden="true" class="search-leading" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.3"></circle><path d="m16 16 4 4"></path></svg>
@@ -86,6 +87,7 @@
     </header>
 
     <main id="mainContent" tabindex="-1" class="page-width">
+        <section id="recentWorks" hidden aria-label="最近查看"></section>
         <noscript><p class="rounded-xl border border-accent-gold p-4">搜索功能需要 JavaScript，请在浏览器中启用后刷新页面。</p></noscript>
         <div id="loadingState" class="hidden fade-up" role="status" aria-live="polite">
             <p class="loading-label">正在搜索影视与演员</p>
@@ -176,6 +178,7 @@
                     </div>
 
                     <div class="work-ratings">
+                        <button id="scoreShortcut" class="ui-button" type="button" aria-controls="recommendationHeading"></button>
                         <div id="tmdbRatingBox" class="rating-box">
                             <div class="rating-number">
                                 <span id="tmdbRatingValue" class="text-2xl font-mono font-bold text-accent-gold">-.-</span>
@@ -219,7 +222,7 @@
                     </div>
                     <section aria-labelledby="recommendationHeading" class="score-panel card">
                         <header class="card-head">
-                            <h3 id="recommendationHeading" class="card-title" data-eyebrow="FOR YOU">个性化推荐</h3>
+                            <h3 id="recommendationHeading" tabindex="-1" class="card-title" data-eyebrow="FOR YOU">个性化推荐</h3>
                             <p class="card-caption">综合评分、热度与题材偏好</p>
                         </header>
                         <div class="score-summary">
@@ -274,8 +277,10 @@
                     <div class="res-filter">
                         <button type="button" class="res-filter-btn" data-resource-filter="all" aria-pressed="true">全部</button>
                         <button type="button" class="res-filter-btn" data-resource-filter="unopened" aria-pressed="false">只看未打开</button>
+                        <button type="button" class="res-filter-btn" data-resource-filter="available" aria-pressed="false">已核验可用</button>
+                        <button type="button" class="res-filter-btn" data-resource-filter="starred" aria-pressed="false">星标</button>
                     </div>
-                    <span id="resourceOpenedSummary" class="res-opened-summary"></span>
+                    <span class="res-opened-summary">全部来源 · <span id="resourceOpenedSummary"></span></span>
                     <button type="button" id="resourceClearOpened" class="res-clear" hidden>清除标记</button>
                 </div>
                 <div id="resourcesNotice" class="hidden" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -372,6 +377,6 @@
     <div id="toast" role="status" aria-live="polite" aria-atomic="true" class="pointer-events-none fixed bottom-5 left-1/2 w-max max-w-[min(90vw,28rem)] -translate-x-1/2 translate-y-20 opacity-0 transition-[translate,opacity] duration-200 bg-cinema-800 border border-cinema-600 text-cinema-100 px-5 py-3 rounded-xl shadow-xl text-sm z-50"></div>
 
     <footer id="releaseVersion" class="site-footer page-width" aria-label="当前应用版本">iPlay · </footer>
-    <script type="module" src="./assets/app.min.js?v=1.0.96"></script>
+    <script type="module" src="./assets/app.min.js?v=1.0.97"></script>
 </body>
 </html>

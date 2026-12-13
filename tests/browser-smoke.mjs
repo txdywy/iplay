@@ -1713,6 +1713,14 @@ async function runSourceColumnsFlow() {
     await evaluate("document.querySelector('#quarkChannelResourceList [data-link-url=\"https://pan.quark.cn/s/tg1\"] .link-star').click()");
     await waitFor("document.querySelector('#quarkChannelResourceList [data-link-url=\"https://pan.quark.cn/s/tg1\"] .link-star')?.getAttribute('aria-pressed') === 'true'");
     assert.deepEqual(await urls('quarkUrlList'), ['https://pan.quark.cn/s/forum1']);
+    const filterBy = key => evaluate(`document.querySelector('[data-resource-filter="${key}"]').click()`);
+    await filterBy('starred');
+    assert.deepEqual(await urls('quarkUrlList'), []);
+    assert.deepEqual(await urls('quarkChannelResourceList'), ['https://pan.quark.cn/s/tg1']);
+    await filterBy('available');
+    assert.deepEqual(await urls('quarkChannelResourceList'), ['https://pan.quark.cn/s/tg1']);
+    assert.deepEqual(await urls('quarkUrlList'), ['https://pan.quark.cn/s/forum1']);
+    await filterBy('all');
     await evaluate("document.querySelector('#quarkChannelResourceList [data-link-url=\"https://pan.quark.cn/s/tg1\"] .link-star').click()");
     await waitFor("document.querySelector('#quarkChannelResourceList [data-link-url=\"https://pan.quark.cn/s/tg1\"] .link-star')?.getAttribute('aria-pressed') === 'false'");
 }
@@ -1774,6 +1782,7 @@ async function assertOpenedLinkFilter() {
     assert.notEqual(await evaluate("getComputedStyle(document.querySelector('#quarkUrlList .link-index')).backgroundColor"), accentBefore);
     assert.equal(await evaluate("JSON.parse(localStorage.getItem('iplay_opened_link_counts_v1'))[0][1]"), 3);
     assert.match(await evaluate("document.getElementById('resourceOpenedSummary').textContent"), /^已打开 1 \/ \d+$/u);
+    assert.match(await evaluate("document.querySelector('#scoreShortcut').textContent"), /iPlay 推荐/);
     await evaluate("document.querySelector('[data-resource-filter=\"unopened\"]').click()");
     await waitFor("document.querySelector('#quarkUrlList .link-index')?.textContent === '02'");
     assert.equal(await evaluate("document.querySelector('[data-resource-filter=\"unopened\"]').getAttribute('aria-pressed')"), 'true');
@@ -1825,8 +1834,8 @@ async function runActorPaginationFlow() {
         'pagination must preserve existing cards, image state and listeners instead of rebuilding the whole filmography');
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#actorCreditList h3')).map(heading => heading.id)"), ['actor-tv-title', 'actor-movie-title'],
         'a TV group introduced by a later page must still precede the existing movie group');
-    assert.equal(await evaluate("document.querySelector('#actor-tv-title span').textContent"), '01');
-    assert.equal(await evaluate("document.querySelector('#actor-movie-title span').textContent"), '02');
+    assert.equal(await evaluate("document.querySelector('#actor-tv-title span').textContent"), '1 / 1');
+    assert.equal(await evaluate("document.querySelector('#actor-movie-title span').textContent"), '2 / 2');
     assert.equal(await evaluate("document.querySelector('#actorLoadMore.hidden') !== null"), true);
 
     await evaluate("document.querySelector('#actorFilterMovie')?.click()");
