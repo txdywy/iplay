@@ -1,0 +1,219 @@
+/* Quiet columns keep the verification state, not the provider, in colour. */
+.resources-grid {
+  --available: #a1d4ad;
+  --unavailable: #f4a69b;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem 2rem;
+  align-items: start;
+  padding-block-start: 1.5rem;
+  border-block-start: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.resources-grid .section-head, .res-history, .res-filter, .res-notice-row, .agg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+.resources-grid .section-head, .res-toolbar, .res-notice { grid-column: 1 / -1; }
+.resources-grid .section-head { justify-content: space-between; min-height: 2.75rem; }
+.resources-grid .section-title { font-size: 1.5625rem; font-weight: 650; line-height: 1.4; }
+.res-history { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.resource-update { flex-basis: 100%; font-size: 0.875rem; color: var(--warm); }
+.res-filter { gap: 0 0.5rem; justify-content: space-between; border-bottom: 1px solid var(--rule); }
+.res-filter-btn, .res-clear, .res-retry, .res-notice summary, .link-original summary {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+}
+.res-filter-btn {
+  min-height: 2.75rem;
+  padding: 0.25rem 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 0.875rem;
+  transition: color 160ms var(--ease-out);
+}
+.res-filter-btn[aria-pressed="true"] { border-color: currentColor; color: var(--warm); font-weight: 600; }
+.res-filter-btn:hover, .res-clear:hover, .link-original summary:hover { color: var(--paper); }
+.res-clear, .res-retry, .res-notice summary span, .link-original summary {
+  text-decoration: underline;
+  text-underline-offset: 0.25rem;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+.res-notice { font-size: 0.875rem; color: var(--muted); }
+.res-notice-row { align-items: start; }
+.res-notice details { flex: 1 1 11rem; }
+.res-notice summary, .link-original summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+  list-style: none;
+}
+.res-notice summary::-webkit-details-marker, .link-original summary::-webkit-details-marker { display: none; }
+.res-notice summary span { flex: none; color: var(--paper); }
+.res-notice details[open] summary span:first-child,
+.res-notice details:not([open]) summary span:last-child { display: none; }
+.res-notice p { max-width: 65ch; line-height: 1.75; padding-block-end: 0.5rem; }
+.res-attention summary, .res-retry { color: var(--warm); }
+.res-retry:disabled { opacity: 0.6; cursor: wait; }
+
+.resource-stack, .res-col { min-width: 0; margin-top: 1.5rem; }
+.resource-stack > .res-col { margin-top: 0; }
+.res-quark { margin-top: 0.5rem; }
+.resources-grid .res-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3rem;
+  margin: 0;
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.res-head > div { flex: 1; }
+.res-title-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.res-head .card-title { font-size: 1.1875rem; letter-spacing: normal; font-weight: 600; }
+.res-count { flex: none; font-size: 0.875rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.res-count::after { content: " 条"; }
+.res-badge, .res-head .card-caption, .res-icon { display: none; }
+.res-badge svg { width: 1.25rem; height: 1.25rem; }
+.agg-summary, .res-footnote, .link-filter-empty {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  line-height: 1.7;
+  margin-top: 0.75rem;
+}
+.agg-summary:empty, .quark-panel:has(.link-list [aria-busy]) .res-footnote { display: none; }
+.agg-actions:not(:empty) { margin-top: 0.75rem; }
+
+.link-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 0.75rem;
+  padding-block: 1rem;
+  border-bottom: 1px solid var(--rule);
+}
+.link-controls { display: grid; gap: 0.25rem; }
+.link-star, .link-invalid {
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border-radius: 0.5rem;
+  color: var(--muted);
+}
+.link-star svg, .link-invalid svg { width: 1.125rem; height: 1.125rem; }
+.link-star:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--warm); }
+.link-star[aria-pressed="true"] svg { fill: currentColor; }
+.link-invalid:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--unavailable); }
+.link-row { min-width: 0; container-type: inline-size; }
+.link-main, a.link-row { display: block; min-height: 2.75rem; }
+.link-heading { display: flex; gap: 0.625rem; align-items: start; }
+.link-content { min-width: 0; flex: 1; }
+.link-title { color: var(--paper); font-weight: 600; font-size: 1rem; line-height: 1.6; }
+.link-heading .res-icon { color: var(--muted); }
+.link-index {
+  display: none;
+  padding: 0.125rem 0.25rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  border-radius: 0.25rem;
+}
+.link-tag, .link-opened { display: inline-block; margin: 0.3125rem 0.75rem 0 0; }
+.link-signals { font-size: 0.875rem; line-height: 1.55; color: var(--muted); }
+.link-tag-available, .link-tag-match { color: var(--available); }
+.link-tag-unavailable { color: var(--unavailable); }
+.link-tag-new, .link-tag-warn { color: var(--warm); }
+.link-opened { display: none; }
+.is-opened { --link-open-strength: 40%; }
+.is-opened[data-open-level="2"] { --link-open-strength: 55%; }
+.is-opened[data-open-level="3"] { --link-open-strength: 70%; }
+.is-opened[data-open-level="5"] { --link-open-strength: 85%; }
+.is-opened .link-opened { display: inline-block; font-variant-numeric: tabular-nums; }
+.is-opened .link-index {
+  background-color: color-mix(in srgb, var(--paper) var(--link-open-strength), var(--muted));
+  color: var(--base);
+}
+.is-opened .link-title { color: var(--muted); }
+.link-row :is(.link-contents, .link-address, .link-detail, .link-source) {
+  margin-top: 0.3125rem;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.link-row .link-detail { color: var(--paper); }
+.share-open {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: fit-content;
+  min-height: 2.75rem;
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--warm);
+}
+.share-open svg { width: 0.9375rem; height: 0.9375rem; }
+.link-row .link-copy, .link-original summary {
+  position: relative;
+  width: fit-content;
+  margin-left: auto;
+  color: var(--paper);
+  font-size: 0.875rem;
+}
+.link-row .link-copy {
+  display: flex;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+}
+/* Actions share a baseline only when the whole pair fits. Their order in the
+   DOM stays link → copy/disclosure → star, including at larger text sizes. */
+@container (min-width: 15rem) {
+  .link-row .link-copy, .link-original summary { margin-top: -2.75rem; }
+}
+.link-list button[aria-expanded] {
+  justify-content: space-between;
+  border: 0;
+  padding-inline: 0;
+  background: transparent;
+  color: var(--paper);
+  font-size: 0.875rem;
+}
+@media (hover: hover) {
+  .link-item a:hover :is(.link-title, .share-open) { color: var(--warm); text-decoration: underline; text-underline-offset: 0.25rem; }
+}
+@media (min-width: 40rem) {
+  .res-filter { justify-content: start; gap: 0 2rem; }
+  .res-notice-row { gap: 1.5rem; }
+  .res-notice summary { width: fit-content; gap: 1.5rem; }
+  .res-badge { display: block; color: var(--muted); }
+  .link-index { display: block; }
+}
+@media (min-width: 64rem) {
+  .resources-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-top: 2.5rem; }
+  .resources-grid > :is(.res-col, .resource-stack) { margin-top: 1.5rem; }
+  .resources-grid .res-head { min-height: 3.5rem; }
+}
+
+.ui-button.back-to-search {
+  position: fixed;
+  z-index: 20;
+  right: var(--gutter);
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  background: #1c1917;
+  border: 1px solid var(--rule);
+  box-shadow: 0 4px 20px #0004;
+}
+/* Row controls and the copy button stay on the right even on the narrowest
+   screens. The floating search action occupies the opposite corner. */
+@media (max-width: 79.99rem) {
+  .ui-button.back-to-search { right: auto; left: var(--gutter); width: 2.75rem; padding: 0; justify-content: center; border-radius: 50%; }
+  .back-to-search-label { display: none; }
+}

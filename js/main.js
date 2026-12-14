@@ -1,26 +1,25 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.97';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.98';
 import {
     calculateRecommendationScore,
-    getRecommendationLabel,
     getPreferenceSettings,
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.97';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.97';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.97';
-import { RELEASE_VERSION } from './release.js?v=1.0.97';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.97';
+} from './scorer.js?v=1.0.98';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.98';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.98';
+import { RELEASE_VERSION } from './release.js?v=1.0.98';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.98';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.97';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.97';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.97';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.97';
+} from './match.js?v=1.0.98';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.98';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.98';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.98';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -39,7 +38,6 @@ const els = {
     retrySearchButton: document.getElementById('retrySearchButton'),
     candidatePicker: document.getElementById('candidatePicker'),
     candidatePickerTitle: document.getElementById('candidatePickerTitle'),
-    candidatePickerQuery: document.getElementById('candidatePickerQuery'),
     candidateList: document.getElementById('candidateList'),
     actorResults: document.getElementById('actorResultsArea'),
     actorProfileWrapper: document.getElementById('actorProfileWrapper'),
@@ -48,7 +46,6 @@ const els = {
     actorMeta: document.getElementById('actorResultsMeta'),
     actorCandidatePicker: document.getElementById('actorCandidatePicker'),
     actorCandidatePickerTitle: document.getElementById('actorCandidatePickerTitle'),
-    actorCandidatePickerQuery: document.getElementById('actorCandidatePickerQuery'),
     actorCandidateList: document.getElementById('actorCandidateList'),
     actorFilters: document.getElementById('actorFilters'),
     actorFilterAll: document.getElementById('actorFilterAll'),
@@ -67,9 +64,11 @@ const els = {
     cover: document.getElementById('showCover'),
     title: document.getElementById('showTitle'),
     subTitle: document.getElementById('showSubTitle'),
+    duration: document.getElementById('workDuration'),
 
     primaryRating: document.getElementById('tmdbRatingValue'),
     primaryRatingLabel: document.getElementById('tmdbRatingLabel'),
+    primaryRatingMax: document.getElementById('tmdbRatingMax'),
     doubanBackupBox: document.getElementById('doubanBackupBox'),
     doubanBackupRating: document.getElementById('doubanBackupRating'),
 
@@ -80,17 +79,18 @@ const els = {
     tags: document.getElementById('showTags'),
 
     recScore: document.getElementById('recScore'),
-    recLabel: document.getElementById('recLabel'),
-    recBar: document.getElementById('recBar'),
-    scoreRing: document.getElementById('scoreRing'),
+    scoreShortcut: document.getElementById('scoreShortcut'),
+    scoreReason: document.getElementById('scoreReason'),
+    scoreExplanation: document.getElementById('scoreExplanation'),
     heroBackdrop: document.getElementById('heroBackdrop'),
     scoreDetails: document.getElementById('scoreDetails'),
 
-    reportArea: document.getElementById('reportArea'),
     prosList: document.getElementById('prosList'),
     consList: document.getElementById('consList'),
 
     wikiSummary: document.getElementById('wikiSummary'),
+    synopsisSource: document.getElementById('synopsisSource'),
+    summaryToggle: document.getElementById('summaryToggle'),
     resourceStatus: document.getElementById('resourcesStatus'),
     resourceList: document.getElementById('resourceList'),
     zuidouyinResourceList: document.getElementById('zuidouyinResourceList'),
@@ -203,7 +203,7 @@ function abortActorPageRequests() {
 function showActorNotice(message, tone = 'warning') {
     if (!els.actorNotice) return;
     els.actorNotice.textContent = message;
-    els.actorNotice.className = `mt-4 rounded-2xl border px-4 py-3 text-sm ${tone === 'error' ? 'border-accent-red/40 bg-accent-red/10 text-cinema-100' : 'border-accent-gold/30 bg-accent-gold/10 text-cinema-100'}`;
+    els.actorNotice.dataset.tone = tone;
     els.actorNotice.classList.remove('hidden');
 }
 
@@ -249,7 +249,7 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     button.type = 'button';
     button.dataset.mediaId = String(credit.id);
     button.dataset.mediaType = credit.mediaType || '';
-    button.className = 'group flex min-w-0 flex-col overflow-hidden rounded-xl border border-cinema-700 bg-cinema-800 text-left transition-[transform,background-color,border-color] hover:-translate-y-0.5 hover:border-cinema-500 hover:bg-cinema-700/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-red';
+    button.className = 'actor-work';
     // A visually hidden prefix, not aria-label: a label would replace the
     // card's year, rating and role for screen readers.
     const action = document.createElement('span');
@@ -258,12 +258,12 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     button.appendChild(action);
 
     const image = document.createElement('img');
-    image.className = 'aspect-[2/3] w-full object-cover bg-cinema-800';
+    image.className = 'aspect-[2/3] w-full rounded-md object-cover bg-cinema-800';
     image.width = 300;
     image.height = 450;
     image.loading = 'lazy';
     image.decoding = 'async';
-    image.alt = credit.title ? `${credit.title} 海报` : '影视海报';
+    image.alt = ''; // The button already includes the complete work title.
     const safePoster = toSafeImageUrl(credit.poster);
     const posterSourceSet = getTmdbPosterSourceSet(safePoster, [185, 342, 500]);
     if (posterSourceSet) {
@@ -278,30 +278,33 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     }, { once: true });
 
     const content = document.createElement('span');
-    content.className = 'flex min-h-28 flex-col p-3';
+    content.className = 'actor-work-copy';
     const title = document.createElement('span');
-    title.className = 'line-clamp-2 text-sm font-bold leading-snug text-cinema-100 group-hover:text-white';
+    title.className = 'actor-work-title line-clamp-2';
     title.textContent = credit.title || credit.originalTitle || '未命名条目';
+    title.title = title.textContent;
     content.appendChild(title);
 
     if (credit.originalTitle && credit.originalTitle !== credit.title) {
         const originalTitle = document.createElement('span');
-        originalTitle.className = 'mt-1 truncate text-xs text-cinema-400';
+        originalTitle.className = 'truncate';
         originalTitle.textContent = credit.originalTitle;
+        originalTitle.title = credit.originalTitle;
         content.appendChild(originalTitle);
     }
 
     const meta = document.createElement('span');
-    meta.className = 'mt-auto pt-3 text-xs font-mono text-cinema-400';
+    meta.className = 'tabular-nums';
     const rating = toFiniteNumber(credit.tmdbRating);
-    const ratingText = rating !== null && rating > 0 ? `TMDB ${formatRating(rating)}` : '暂无评分';
+    const ratingText = rating !== null && rating > 0 ? `TMDB ${formatRating(rating)} / 10` : '暂无评分';
     meta.textContent = [credit.year || '年份未知', ratingText].join(' · ');
     content.appendChild(meta);
 
     if (credit.character) {
         const character = document.createElement('span');
-        character.className = 'mt-2 truncate text-xs text-accent-gold';
+        character.className = 'truncate';
         character.textContent = `饰演 ${credit.character}`;
+        character.title = character.textContent;
         content.appendChild(character);
     }
 
@@ -375,8 +378,8 @@ function renderActorCreditList(newCredits = null) {
             highlights.append(label);
             for (const item of picks) {
                 const button = document.createElement('button');
-                button.className = 'quick-chip';
-                button.textContent = item.title;
+                button.type = 'button';
+                button.textContent = item.title || item.originalTitle || '未命名条目';
                 button.onclick = () => els.actorCreditList.querySelector(`[data-media-id="${Number(item.id)}"][data-media-type="${item.mediaType === 'tv' ? 'tv' : 'movie'}"]`)?.click();
                 highlights.append(button);
             }
@@ -398,13 +401,13 @@ function renderActorCreditList(newCredits = null) {
             section.setAttribute('aria-labelledby', `actor-${group.mediaType}-title`);
             const heading = document.createElement('h3');
             heading.id = `actor-${group.mediaType}-title`;
-            heading.className = 'mb-3 flex items-baseline gap-3 text-lg font-bold text-cinema-100';
+            heading.className = 'mb-4 flex items-baseline gap-3 text-xl font-semibold';
             heading.textContent = group.label;
             const count = document.createElement('span');
-            count.className = 'font-mono text-xs font-normal tracking-widest text-cinema-400';
+            count.className = 'text-sm font-normal tabular-nums text-cinema-400';
             heading.appendChild(count);
             const grid = document.createElement('div');
-            grid.className = 'grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
+            grid.className = 'grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6';
             section.append(heading, grid);
             // A later page may introduce TV credits after a movie-only page.
             const nextSection = group.mediaType === 'tv' ? state.renderedGroups.get('movie')?.section : null;
@@ -555,50 +558,85 @@ function renderActorResults(personResult, query, searchId, searchOptions, { hist
     return true;
 }
 
+function createCandidateChoice({ title, original, image, type, detail, rating }) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'candidate-card';
+
+    const poster = document.createElement('span');
+    poster.className = 'candidate-poster';
+    poster.setAttribute('aria-hidden', 'true');
+    const showInitial = () => { poster.textContent = Array.from(title)[0]; };
+    if (image) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.width = 88;
+        img.height = 132;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.addEventListener('error', showInitial, { once: true });
+        img.src = image;
+        poster.append(img);
+    } else {
+        showInitial();
+    }
+
+    const copy = document.createElement('span');
+    copy.className = 'candidate-body';
+    const name = document.createElement('strong');
+    name.textContent = title;
+    copy.append(name);
+    if (original && original !== title) {
+        const originalName = document.createElement('span');
+        originalName.textContent = original;
+        copy.append(originalName);
+    }
+    if (rating > 0) {
+        const score = document.createElement('span');
+        score.textContent = `TMDB ${formatRating(rating)} / 10`;
+        copy.append(score);
+    }
+
+    const facts = document.createElement('span');
+    facts.className = 'candidate-facts';
+    if (detail) {
+        const secondary = document.createElement('span');
+        secondary.textContent = detail;
+        facts.append(secondary);
+    }
+    const primary = document.createElement('strong');
+    primary.textContent = type;
+    facts.append(primary);
+    button.append(poster, copy, facts, createIcon('arrow', 'catalog-arrow'));
+    return button;
+}
+
 function renderActorCandidatePicker(candidates, query, searchId, searchOptions) {
     if (!els.actorCandidatePicker || !els.actorCandidateList) return false;
-    clearNode(els.actorCandidateList);
-    setText(els.actorCandidatePickerQuery, query);
-    setText(els.actorCandidatePickerTitle, candidates.length > 1 ? '选择演员' : '确认演员');
-
     const ranked = [...candidates]
         .filter(candidate => candidate?.id)
         .sort((left, right) => Number(right.matchScore || 0) - Number(left.matchScore || 0) || Number(right.popularity || 0) - Number(left.popularity || 0))
         .slice(0, 6);
+    setText(els.actorCandidatePickerTitle, ranked.length > 1 ? `与「${query}」相关的演员` : '你找的是这位演员吗？');
+    els.actorCandidatePicker.classList.toggle('compact-list', ranked.length <= 3);
     const fragment = document.createDocumentFragment();
     ranked.forEach(candidate => {
-        const button = document.createElement('button');
-        button.type = 'button';
+        const department = candidate.knownForDepartment || '演员';
+        const match = toFiniteNumber(candidate.matchScore);
+        const button = createCandidateChoice({
+            title: candidate.name || candidate.originalName || '未命名演员',
+            original: candidate.originalName,
+            image: toSafeImageUrl(candidate.profile),
+            type: department === 'Acting' ? '演员' : department,
+            detail: match !== null ? `匹配度 ${Math.round(match * 100)}%` : null
+        });
         button.dataset.personId = String(candidate.id);
-        button.className = 'group flex min-h-20 items-center gap-4 rounded-xl border border-cinema-600/70 bg-cinema-900 p-4 text-left transition-[transform,background-color,border-color] hover:-translate-y-0.5 hover:border-cinema-500 hover:bg-cinema-700/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-red';
-        const profile = document.createElement('img');
-        profile.className = 'h-14 w-14 shrink-0 rounded-xl object-cover bg-cinema-800';
-        profile.src = toSafeImageUrl(candidate.profile) || POSTER_PLACEHOLDER;
-        profile.alt = `${candidate.name || query} 头像`;
-        profile.width = 56;
-        profile.height = 56;
-        profile.loading = 'lazy';
-        profile.addEventListener('error', () => {
-            if (profile.src !== POSTER_PLACEHOLDER) profile.src = POSTER_PLACEHOLDER;
-        }, { once: true });
-        const copy = document.createElement('span');
-        copy.className = 'min-w-0';
-        const name = document.createElement('span');
-        name.className = 'block truncate text-base font-bold text-cinema-100 group-hover:text-white';
-        name.textContent = candidate.name || candidate.originalName || '未命名演员';
-        const originalName = document.createElement('span');
-        originalName.className = 'mt-1 block truncate text-xs text-cinema-400';
-        originalName.textContent = candidate.originalName && candidate.originalName !== candidate.name ? candidate.originalName : `${candidate.knownForDepartment || '演员'} · 匹配度 ${Math.round(Number(candidate.matchScore || 0) * 100)}%`;
-        copy.appendChild(name);
-        copy.appendChild(originalName);
-        button.appendChild(profile);
-        button.appendChild(copy);
         button.addEventListener('click', () => {
             void loadActorCandidate(candidate, query, searchId, searchOptions);
         });
         fragment.appendChild(button);
     });
-    els.actorCandidateList.appendChild(fragment);
+    els.actorCandidateList.replaceChildren(fragment);
     els.actorCandidatePicker.classList.toggle('hidden', ranked.length === 0);
     if (ranked.length) setPageTitle(`「${query}」的演员搜索结果`);
     return ranked.length > 0;
@@ -670,65 +708,30 @@ function setPageTitle(subject = '') {
 
 function renderCandidatePicker(candidates, query, onSelect) {
     if (!els.candidatePicker || !els.candidateList) return;
-    clearNode(els.candidateList);
-    setText(els.candidatePickerQuery, query);
     setPageTitle(`「${query}」的搜索结果`);
 
     const ranked = rankTmdbCandidates(candidates).filter(candidate => candidate?.id).slice(0, 6);
-    setText(els.candidatePickerTitle, ranked.length > 1 ? '选择影视条目' : '确认影视条目');
+    const name = ranked[0]?.title;
+    const sameName = name && ranked.every(candidate => candidate.title === name);
+    const heading = sameName ? `你找的是哪一部《${name}》？` : `与「${query}」相关的作品`;
+    setText(els.candidatePickerTitle, ranked.length > 1 ? heading : '你找的是这部作品吗？');
+    els.candidatePicker.classList.toggle('compact-list', ranked.length <= 3);
     const fragment = document.createDocumentFragment();
     ranked.forEach(candidate => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'candidate-card group text-left';
-
-        const title = document.createElement('span');
-        title.className = 'block text-base font-bold leading-snug text-cinema-100';
-        title.textContent = candidate.title || candidate.originalTitle || '未命名条目';
-
-        const originalTitle = candidate.originalTitle && candidate.originalTitle !== candidate.title
-            ? document.createElement('span')
-            : null;
-        if (originalTitle) {
-            originalTitle.className = 'mt-1 block truncate text-xs text-cinema-400';
-            originalTitle.textContent = candidate.originalTitle;
-        }
-
-        const meta = document.createElement('span');
-        meta.className = 'mt-2 block text-xs text-cinema-400';
-        const rating = toFiniteNumber(candidate.tmdbRating);
         const season = getTmdbCandidateSeason(candidate);
-        meta.textContent = [candidate.seasonYear || candidate.year || '年份未知', candidateTypeLabel(candidate),
-            season ? `第 ${season} 季` : null,
-            rating !== null && rating > 0 ? `TMDB ${formatRating(rating)}` : null].filter(Boolean).join(' · ');
-
-        // A poster tells same-name works apart faster than year and type.
-        const posterUrl = toSafeHttpUrl(candidate.poster);
-        const poster = document.createElement(posterUrl ? 'img' : 'span');
-        poster.className = 'candidate-poster';
-        if (posterUrl) {
-            poster.src = posterUrl.replace('/t/p/w500/', '/t/p/w185/');
-            poster.alt = '';
-            poster.width = 64;
-            poster.height = 96;
-            poster.loading = 'lazy';
-            poster.decoding = 'async';
-            poster.addEventListener('error', () => { poster.classList.add('opacity-0'); }, { once: true });
-        } else {
-            poster.setAttribute('aria-hidden', 'true');
-        }
-        const text = document.createElement('span');
-        text.className = 'candidate-body';
-        text.appendChild(title);
-        if (originalTitle) text.appendChild(originalTitle);
-        text.appendChild(meta);
-        button.appendChild(poster);
-        button.appendChild(text);
+        const year = candidate.seasonYear || candidate.year;
+        const button = createCandidateChoice({
+            title: candidate.title || candidate.originalTitle || '未命名条目',
+            original: candidate.originalTitle,
+            image: toSafeHttpUrl(candidate.poster)?.replace('/t/p/w500/', '/t/p/w185/'),
+            type: season ? `${candidateTypeLabel(candidate)} · 第 ${season} 季` : candidateTypeLabel(candidate),
+            detail: year ? `${year} 年` : '年份未知',
+            rating: toFiniteNumber(candidate.tmdbRating)
+        });
         button.addEventListener('click', () => onSelect(candidate));
         fragment.appendChild(button);
     });
-
-    els.candidateList.appendChild(fragment);
+    els.candidateList.replaceChildren(fragment);
     els.candidatePicker.classList.toggle('hidden', ranked.length === 0);
 }
 
@@ -777,6 +780,7 @@ function pickBestDoubanMatch(results, query, year, originalTitle = '') {
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const ICON_PATHS = Object.freeze({
+    arrow: 'M4 12h15m-6-6 6 6-6 6',
     cloud: 'M7 18a4 4 0 1 1 .6-7.95A5.5 5.5 0 0 1 18 12.5h.5a3.5 3.5 0 1 1 0 7H7Z',
     comments: 'M5 5h14v10H9l-4 3v-3H5V5Z',
     external: 'M14 4h6v6m0-6-8 8M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4',
@@ -790,7 +794,14 @@ const ICON_PATHS = Object.freeze({
 const POSTER_PLACEHOLDER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='600' viewBox='0 0 400 600'%3E%3Crect width='400' height='600' fill='%23141417'/%3E%3Ctext x='50%25' y='50%25' fill='%23333333' font-family='monospace' font-size='28' text-anchor='middle' dominant-baseline='middle'%3ENO POSTER%3C/text%3E%3C/svg%3E";
 // Match .page-width and the actor grid’s rem breakpoints and gaps. Each card
 // adds a fixed 1px border on each side of its image.
-const ACTOR_POSTER_SIZES = '(min-width: 80rem) calc(70.25rem / 6 - 2px), (min-width: 64rem) calc((min(74rem, 100vw - 4rem) - 3rem) / 5 - 2px), (min-width: 48rem) calc((100vw - 6.25rem) / 4 - 2px), (min-width: 40rem) calc((100vw - 5.5rem) / 3 - 2px), calc((100vw - 3rem) / 2 - 2px)';
+const ACTOR_POSTER_SIZES = [
+    '(min-width: 80rem) calc(70.25rem / 6 - 2px)',
+    '(min-width: 64rem) calc((min(74rem, 100vw - 4rem) - 3rem) / 5 - 2px)',
+    '(min-width: 48rem) calc((100vw - 6.25rem) / 4 - 2px)',
+    '(min-width: 40rem) calc((100vw - 5.5rem) / 3 - 2px)',
+    '(min-width: 22.5rem) calc((100vw - 3.25rem) / 2 - 2px)',
+    'calc((100vw - 2.75rem) / 2 - 2px)'
+].join(', ');
 
 let posterLoadToken = 0;
 let activePosterContext = null;
@@ -1016,7 +1027,7 @@ function loadPoster(posterUrl, title = '', context = {}) {
     els.cover.dataset.posterToken = String(token);
     els.cover.alt = title ? `${title} 海报` : '影视海报';
     const sourceSet = getTmdbPosterSourceSet(safePosterUrl);
-    const sizes = safePosterUrl ? '(min-width: 64rem) 15rem, (min-width: 40rem) 12rem, (max-width: 30rem) min(24vw, 6rem), clamp(6.5rem, 30vw, 8rem)' : '';
+    const sizes = safePosterUrl ? '(min-width: 64rem) 14rem, (min-width: 40rem) 12rem, min(24vw, 7.5rem)' : '';
     if (els.cover.getAttribute('srcset') !== sourceSet) els.cover.setAttribute('srcset', sourceSet);
     if (els.cover.getAttribute('sizes') !== sizes) els.cover.setAttribute('sizes', sizes);
     els.cover.setAttribute('aria-busy', String(Boolean(safePosterUrl)));
@@ -1044,29 +1055,11 @@ function clearNode(node) {
     node.textContent = '';
 }
 
-function appendBadgeList(container, values) {
-    if (!container) return;
-    clearNode(container);
-    if (!values?.length) return;
-
-    const frag = document.createDocumentFragment();
-    values.forEach(value => {
-        const span = document.createElement('span');
-        span.className = 'genre-pill';
-        span.textContent = value;
-        frag.appendChild(span);
-    });
-    container.appendChild(frag);
-}
-
 function renderPrimaryRating(value, sourceLabel) {
-    const text = formatRating(value);
-    const colorClass = sourceLabel === 'TMDB' ? 'text-accent-gold' : 'text-green-500';
-
-    if (els.primaryRating) {
-        els.primaryRating.textContent = text;
-        els.primaryRating.className = `text-2xl font-mono font-bold ${colorClass}`;
-    }
+    const rating = formatRating(value, '');
+    setText(els.primaryRating, rating || '暂无评分');
+    els.primaryRatingMax.hidden = !rating;
+    els.primaryRating.classList.toggle('unrated', !rating);
     setText(els.primaryRatingLabel, sourceLabel);
 }
 
@@ -1230,7 +1223,23 @@ function createFactList(facts) {
 }
 
 function renderGenres(genres) {
-    appendBadgeList(els.tags, genres);
+    setText(els.tags, genres.join(' · '));
+}
+
+function describeDuration(detail, requestedSeason) {
+    if (!detail) return '';
+    if (detail.mediaType !== 'tv') return detail.runtime > 0 ? `${detail.runtime} 分钟` : '';
+    const parts = [];
+    if (requestedSeason) {
+        const season = detail.seasons?.find(item => item.seasonNumber === requestedSeason);
+        parts.push(`第 ${requestedSeason} 季`);
+        if (season?.episodeCount > 0) parts.push(`${season.episodeCount} 集`);
+    } else {
+        if (detail.totalSeasons > 1) parts.push(`${detail.totalSeasons} 季`);
+        if (detail.totalEpisodes > 0) parts.push(`${detail.status === 'Ended' ? '全' : '共'} ${detail.totalEpisodes} 集`);
+    }
+    if (detail.runtime > 0) parts.push(`每集 ${detail.runtime} 分钟`);
+    return parts.join(' · ');
 }
 
 function renderTmdbProfile(viewModel) {
@@ -1280,42 +1289,46 @@ function renderTmdbProfile(viewModel) {
     renderPrimaryRating(vm.rating, 'TMDB');
 }
 
-function renderSynopsis(sourceLabel, text) {
-    if (!els.wikiSummary) return;
-    // The TMDB overview is a second text only when the synopsis comes from elsewhere.
-    document.getElementById('tmdbOverviewPanel')?.classList.toggle('hidden', sourceLabel !== 'ZH.WIKIPEDIA');
-    els.wikiSummary.setAttribute('aria-busy', 'false');
-    els.wikiSummary.textContent = '';
+function setSynopsisExpanded(expanded) {
+    els.wikiSummary.classList.toggle('summary-short', !expanded);
+    els.summaryToggle.textContent = expanded ? '收起简介' : '展开完整简介';
+    els.summaryToggle.setAttribute('aria-expanded', String(expanded));
+}
 
-    const source = document.createElement('span');
-    source.className = 'source-badge';
-    source.textContent = sourceLabel === 'ZH.WIKIPEDIA' ? '中文维基百科' : sourceLabel === 'NO DATA' ? '暂无数据' : sourceLabel;
-    els.wikiSummary.appendChild(source);
+// Measuring the rendered lines also handles short text with paragraph breaks.
+// Keep the same button (and keyboard focus) when a better synopsis arrives.
+function measureSynopsis() {
+    const { wikiSummary, summaryToggle } = els;
+    if (!wikiSummary.clientHeight) return;
+    const style = window.getComputedStyle(wikiSummary);
+    const limit = Number.parseFloat(style.lineHeight) * Number(style.getPropertyValue('--summary-lines'));
+    const isLong = wikiSummary.scrollHeight > limit + 1;
+    summaryToggle.hidden = !isLong && document.activeElement !== summaryToggle;
+}
 
-    if (text && text.trim()) {
-        const body = document.createElement('div');
-        body.className = 'whitespace-pre-wrap';
-        body.textContent = text;
-        els.wikiSummary.appendChild(body);
-        if (text.length > 90) {
-            const toggle = document.createElement('button');
-            toggle.type = 'button';
-            toggle.className = 'summary-toggle';
-            const expand = expanded => {
-                body.classList.toggle('summary-short', !expanded);
-                toggle.textContent = expanded ? '收起简介' : '展开完整简介';
-                toggle.setAttribute('aria-expanded', String(expanded));
-            };
-            expand(false);
-            toggle.onclick = () => expand(body.classList.contains('summary-short'));
-            els.wikiSummary.appendChild(toggle);
-        }
-    } else {
-        const empty = document.createElement('span');
-        empty.className = 'text-cinema-400 italic';
-        empty.textContent = '暂无剧情简介';
-        els.wikiSummary.appendChild(empty);
+new window.ResizeObserver(measureSynopsis).observe(els.wikiSummary);
+document.fonts?.addEventListener('loadingdone', measureSynopsis);
+els.summaryToggle.addEventListener('blur', measureSynopsis);
+els.summaryToggle.addEventListener('click', () => {
+    setSynopsisExpanded(els.wikiSummary.classList.contains('summary-short'));
+    if (els.wikiSummary.classList.contains('summary-short')) {
+        els.summaryToggle.scrollIntoView({ block: 'nearest' });
     }
+});
+
+function renderSynopsis(sourceLabel, text, reset = false) {
+    const isWiki = sourceLabel === 'ZH.WIKIPEDIA';
+    const overview = document.getElementById('tmdbOverviewPanel');
+    if (reset) {
+        overview.open = false;
+        setSynopsisExpanded(false);
+        els.summaryToggle.hidden = true;
+    }
+    overview.classList.toggle('hidden', !isWiki);
+    setText(els.synopsisSource, isWiki ? '中文维基百科' : sourceLabel === 'NO DATA' ? '' : sourceLabel);
+    setText(els.wikiSummary, text?.trim() || '暂无剧情简介');
+    // A new text can have a different scrollHeight without resizing its clamped box.
+    requestAnimationFrame(measureSynopsis);
 }
 
 function setEnrichmentStatus(element, message, isPending = false) {
@@ -1369,30 +1382,31 @@ function renderResourceNotice(resourceResult, totalSources, onRetry, { refreshFa
 
     // With links in hand, an incomplete scan is a footnote, not a warning.
     const hasLinks = Array.isArray(resourceResult?.quarkUrls) && resourceResult.quarkUrls.length > 0;
-    const quiet = hasLinks && failedProviders.length === 0;
-    els.resourceNotice.className = `col-span-full rounded-xl border ${quiet
-        ? 'border-cinema-700 bg-cinema-800/30 px-4 py-3'
-        : 'border-accent-gold/40 bg-accent-gold/10 p-4'}`;
+    const quiet = hasLinks && !refreshFailed && failedProviders.length === 0;
+    els.resourceNotice.className = quiet ? 'res-notice' : 'res-notice res-attention';
 
     const row = document.createElement('div');
-    row.className = 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between';
+    row.className = 'res-notice-row';
 
-    const copy = document.createElement('div');
-    copy.className = 'min-w-0';
-    const heading = document.createElement('p');
-    heading.className = `text-xs font-semibold ${quiet ? 'text-cinema-400' : 'text-accent-gold'}`;
-    heading.textContent = refreshFailed ? '资源刷新失败' : quiet ? '部分来源未扫描完' : '资源扫描部分完成';
+    const copy = document.createElement('details');
+    copy.open = !hasLinks || refreshFailed;
+    const heading = document.createElement('summary');
+    heading.textContent = refreshFailed ? '资源刷新失败' : hasLinks && !canRetry
+        ? '资源扫描部分完成，已保留结果' : '资源扫描部分完成';
+    for (const label of ['查看原因', '收起']) {
+        const hint = document.createElement('span');
+        hint.textContent = label;
+        heading.appendChild(hint);
+    }
     const description = document.createElement('p');
-    description.className = quiet ? 'mt-1 text-xs text-cinema-400' : 'mt-1 text-sm text-cinema-100/80';
     description.textContent = detail;
-    copy.appendChild(heading);
-    copy.appendChild(description);
+    copy.append(heading, description);
     row.appendChild(copy);
 
     if (canRetry && typeof onRetry === 'function') {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'min-h-11 shrink-0 rounded-full border border-accent-gold/60 px-4 py-2 font-mono text-xs text-cinema-100 transition-colors hover:border-accent-gold hover:bg-accent-gold/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-red disabled:cursor-wait disabled:opacity-60';
+        button.className = 'res-retry';
         button.textContent = '重试补全资源';
         button.addEventListener('click', async () => {
             keepFocusInResources(button);
@@ -1409,7 +1423,6 @@ function renderResourceNotice(resourceResult, totalSources, onRetry, { refreshFa
     }
 
     els.resourceNotice.appendChild(row);
-    els.resourceNotice.classList.remove('hidden');
 }
 
 function safeHostname(url) {
@@ -1565,10 +1578,14 @@ function paintQuarkBadge(badge, outcome) {
     else badge.removeAttribute('title');
     // The folder names say more than the count, and a title is out of reach
     // on touch screens and for screen readers: show them in the row.
-    const contents = badge.closest('.link-item')?.querySelector('.link-contents');
+    const row = badge.closest('.link-item');
+    const contents = row?.querySelector('.link-contents');
     if (contents) {
-        contents.textContent = outcome.detail ? `内容：${outcome.detail}` : '';
-        contents.hidden = !outcome.detail;
+        // Only suppress an exact match. Even a one-character difference
+        // between a post title and the name in the share can matter.
+        const detail = outcome.detail === row.querySelector('.link-title')?.textContent ? '' : outcome.detail;
+        contents.textContent = detail ? `内容：${detail}` : '';
+        contents.hidden = !detail;
     }
 }
 
@@ -1725,7 +1742,10 @@ function updateResourceToolbar() {
     const summary = document.getElementById('resourceOpenedSummary');
     // A live region re-announces every write; write only when the count changes.
     const summaryText = `已打开 ${opened} / ${urls.size}`;
-    if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
+    if (summary) {
+        summary.hidden = toolbar.hidden;
+        if (summary.textContent !== summaryText) summary.textContent = summaryText;
+    }
     const clear = document.getElementById('resourceClearOpened');
     if (clear) clear.hidden = opened === 0;
 }
@@ -1783,9 +1803,10 @@ window.addEventListener('storage', async event => {
     // toggle the opposite way of what it shows.
     if (event.key === FAVORITES_KEY || event.key === null) renderFavorites();
     if (event.key === RECENT_SEARCH_KEY || event.key === null) renderQuickSearches();
+    if (event.key === RECENT_WORKS_KEY || event.key === null) renderRecentWorks();
 });
 
-document.getElementById('resourceToolbar')?.addEventListener('click', async event => {
+els.resourcesSection?.addEventListener('click', async event => {
     const filterButton = event.target.closest('[data-resource-filter]');
     if (filterButton) {
         setResourceFilter(filterButton.dataset.resourceFilter);
@@ -1870,6 +1891,8 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
     const wasExpanded = container.dataset.expanded === 'true';
     const focused = container.contains(document.activeElement) ? document.activeElement : null;
     const focusedUrl = focused?.closest('[data-link-url]')?.dataset.linkUrl;
+    const disclosed = new Set(Array.from(container.querySelectorAll('.link-original[open]'),
+        node => node.closest('.link-item').dataset.linkUrl));
     clearNode(container);
 
     const sourceItems = Array.isArray(items)
@@ -1950,17 +1973,21 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
 
             const resolvedActionLabel = typeof actionLabel === 'function' ? actionLabel(item) : actionLabel;
             const hasAction = Boolean(resolvedActionLabel && typeof onAction === 'function');
-            const card = document.createElement(hasAction ? 'div' : 'a');
+            const shareId = quarkShareId(item.url);
+            const card = document.createElement(shareId || hasAction ? 'div' : 'a');
             card.className = cardClass;
 
-            const link = hasAction ? document.createElement('a') : card;
+            const link = shareId || hasAction ? document.createElement('a') : card;
             link.href = item.url;
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
-            if (hasAction) link.className = 'block rounded-sm';
+            if (link !== card) {
+                link.className = 'link-main';
+                card.appendChild(link);
+            }
 
             const row = document.createElement('div');
-            row.className = 'flex items-start justify-between gap-3';
+            row.className = 'link-heading';
 
             const position = document.createElement('span');
             position.className = 'link-index';
@@ -1968,10 +1995,12 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             position.textContent = String(item._position).padStart(2, '0');
 
             const content = document.createElement('div');
-            content.className = 'min-w-0 flex-1 [overflow-wrap:anywhere]';
+            content.className = 'link-content';
             const title = document.createElement('div');
-            title.className = 'text-sm font-semibold leading-snug text-cinema-100';
+            title.className = 'link-title';
             title.textContent = titleText(item);
+            const signals = document.createElement('div');
+            signals.className = 'link-signals';
             const markedKey = invalidResourceKey(item);
             const validityKey = markedKey || resourceValidityKey(item);
             const markedInvalid = Boolean(markedKey);
@@ -1979,53 +2008,51 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-unavailable';
                 badge.textContent = '已标记失效';
-                title.appendChild(badge);
+                signals.appendChild(badge);
             }
             if (newUrls?.has(item.url)) {
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-new';
                 badge.textContent = '本次新增';
-                title.appendChild(badge);
+                signals.appendChild(badge);
             }
             // Static badges for results the Worker has already verified.
             for (const { text, tone } of (tags ? tags(item) : [])) {
                 const badge = document.createElement('span');
                 badge.className = `link-tag link-tag-${tone}`;
                 badge.textContent = text;
-                title.appendChild(badge);
+                signals.appendChild(badge);
             }
-            const shareId = probeSignal && quarkShareId(item.url);
-            if (shareId) {
+            if (shareId && probeSignal) {
                 const badge = document.createElement('span');
                 badge.className = 'link-tag link-tag-status';
                 badge.textContent = '核验中';
-                title.appendChild(badge);
+                signals.appendChild(badge);
                 quarkRows.push({ id: shareId, badge, password: formatQuarkCopyText(item) });
             }
-            const contentsNode = shareId ? document.createElement('div') : null;
+            const contentsNode = shareId && probeSignal ? document.createElement('div') : null;
             if (contentsNode) {
-                contentsNode.className = 'link-contents mt-2 text-xs text-cinema-300';
+                contentsNode.className = 'link-contents';
                 contentsNode.hidden = true;
             }
 
             const meta = document.createElement('div');
-            meta.className = metaClass;
-            meta.textContent = [metaText(item), item._repostLabel].filter(Boolean).join(' · ');
-
-            content.appendChild(title);
-            if (shareId) {
-                const open = document.createElement('span');
-                open.className = 'share-open';
-                open.textContent = '打开夸克网盘 ↗';
-                content.appendChild(open);
+            meta.className = `link-address ${metaClass}`;
+            meta.textContent = metaText(item);
+            if (item._repostLabel) {
+                const repost = document.createElement('span');
+                repost.className = 'link-tag';
+                repost.textContent = item._repostLabel;
+                signals.appendChild(repost);
             }
-            content.appendChild(meta);
+            content.append(title, signals);
             if (contentsNode) content.appendChild(contentsNode);
+            if (!shareId || hasAction) content.appendChild(meta);
 
             const detail = detailText ? detailText(item) : '';
             if (detail) {
                 const detailNode = document.createElement('div');
-                detailNode.className = 'mt-2 text-xs font-mono font-semibold text-accent-gold';
+                detailNode.className = 'link-detail';
                 detailNode.textContent = detail;
                 content.appendChild(detailNode);
             }
@@ -2033,7 +2060,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             const sourceLabel = sourceText ? sourceText(item) : '';
             if (sourceLabel) {
                 const source = document.createElement('div');
-                source.className = 'mt-2 text-xs text-accent-gold/80';
+                source.className = 'link-source';
                 source.textContent = sourceLabel;
                 content.appendChild(source);
             }
@@ -2042,7 +2069,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             const opened = document.createElement('span');
             opened.className = 'link-opened';
             renderLinkOpenCount(li, opened);
-            title.appendChild(opened);
+            signals.appendChild(opened);
             const markOpened = async () => {
                 await syncResourceOpens({ increment: item.url });
                 // The same share can be listed in more than one column.
@@ -2058,19 +2085,21 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             // A middle click opens a tab without a click event.
             link.addEventListener('auxclick', event => { if (event.button === 1) markOpened(); });
 
-            const icon = createIcon(iconName, iconClass);
-
-            row.appendChild(position);
-            row.appendChild(content);
-            row.appendChild(icon);
+            row.append(position, content);
+            if (!shareId) row.appendChild(createIcon(iconName, iconClass));
             link.appendChild(row);
+            if (shareId) {
+                const open = document.createElement('span');
+                open.className = 'share-open';
+                open.textContent = '打开夸克网盘';
+                open.appendChild(createIcon('external'));
+                link.appendChild(open);
+            }
 
             if (hasAction) {
-                card.appendChild(link);
-
                 const button = document.createElement('button');
                 button.type = 'button';
-                button.className = 'link-copy ui-button mt-3 text-xs';
+                button.className = 'link-copy ui-button';
                 button.textContent = resolvedActionLabel;
                 // Every row has the same button; name the share it copies.
                 button.setAttribute('aria-label', `${resolvedActionLabel}：${titleText(item)}`);
@@ -2088,6 +2117,19 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
                     }
                 });
                 card.appendChild(button);
+            } else if (shareId) {
+                const original = document.createElement('details');
+                original.className = 'link-original';
+                original.open = disclosed.has(item.url);
+                const summary = document.createElement('summary');
+                summary.textContent = '原始信息';
+                summary.setAttribute('aria-label', `原始信息：${titleText(item)}`);
+                original.append(summary, meta);
+                original.addEventListener('toggle', () => {
+                    if (original.open) disclosed.add(item.url);
+                    else disclosed.delete(item.url);
+                });
+                card.appendChild(original);
             }
 
             const star = document.createElement('button');
@@ -2176,7 +2218,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
     };
 
     const focusedIndex = focusedUrl ? shownItems.findIndex(item => item.url === focusedUrl) : -1;
-    const focusedAction = ['.link-star', '.link-invalid'].find(selector => focused?.matches(selector));
+    const focusedAction = ['.link-star', '.link-invalid', 'summary'].find(selector => focused?.matches(selector));
     const keepListToggle = focused?.matches('button[aria-expanded]') ? 'toggle' : null;
     const visibleLimit = wasExpanded ? maxItems : focusedAction ? firstPageSize : Math.max(firstPageSize, focusedIndex + 1);
     renderVisibleItems(visibleLimit, keepListToggle, allowNewChecks);
@@ -2487,105 +2529,62 @@ els.preferenceReset?.addEventListener('click', () => {
 
 renderPreferenceFields();
 
+els.scoreShortcut.addEventListener('click', () => {
+    const heading = document.getElementById('recommendationHeading');
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'center' });
+});
+
+function renderScoreList(list, reasons, fallback) {
+    list.replaceChildren(...(reasons.length ? reasons : [fallback]).map(reason => {
+        const li = document.createElement('li');
+        li.textContent = reason;
+        return li;
+    }));
+}
+
 function renderScore(data, sourceLabel) {
     lastScoreRender = [data, sourceLabel];
-    const scoreData = calculateRecommendationScore({
-        rating: data.rating,
-        votes: data.votes,
-        genres: data.genres,
-        hasWiki: data.hasWiki,
-        summary: data.summary,
-        source: data.source,
-        originalLanguage: data.originalLanguage
-    });
+    const { score, details, report, adjustments } = calculateRecommendationScore(data);
+    const settings = getPreferenceSettings();
+    const preference = settings.some(item => item.score !== item.defaultScore) ? '自定义偏好' : '默认偏好';
+    const matches = settings.filter(item => item.score && data.genres.includes(item.genre));
+    // A strong aversion caps the score even when another genre earns points.
+    const primary = matches.find(item => item.score <= -2.5)
+        || matches.sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
+    const effect = item => `${item.genre}题材${item.score > 0 ? '加分' : '减分'}`;
 
-    const labelInfo = getRecommendationLabel(scoreData.score);
-    els.recScore.textContent = scoreData.score;
-    const shortcut = document.getElementById('scoreShortcut');
-    shortcut.textContent = `iPlay 推荐 ${scoreData.score} ›`;
-    shortcut.onclick = () => {
-        const heading = document.getElementById('recommendationHeading');
-        heading.focus({ preventScroll: true });
-        heading.scrollIntoView({ block: 'center' });
-    };
-    els.recLabel.textContent = labelInfo.label;
+    setText(els.recScore, score);
+    setText(els.scoreReason, primary ? `${preference} · ${effect(primary)}` : preference);
+    const votes = data.votes > 0 ? `（${formatCount(data.votes)} 人评价）` : '';
+    const basis = data.rating > 0 ? `参考 ${sourceLabel} 评分${votes}` : '暂无有效评分，使用基础估值';
+    setText(els.scoreExplanation, `${basis}，结合热度和${preference}计算。`);
 
-    const scoreClass = `text-4xl font-bold tabular-nums ${labelInfo.color}`;
-    els.recScore.className = scoreClass;
-    els.recLabel.className = `text-base font-bold ${labelInfo.color}`;
-
-    if (els.recBar) {
-        const barColor = scoreData.score >= 85 ? 'bg-green-500'
-            : scoreData.score >= 70 ? 'bg-blue-500'
-            : scoreData.score >= 50 ? 'bg-accent-gold'
-            : 'bg-accent-red';
-        els.recBar.className = `score-fill ${barColor}`;
-        els.recBar.style.setProperty('--score', String(scoreData.score / 100));
-    }
-    if (els.scoreRing) {
-        els.scoreRing.style.setProperty('--score', String(scoreData.score / 100));
-        els.scoreRing.dataset.tier = scoreData.score >= 85 ? 'top' : scoreData.score >= 70 ? 'good' : scoreData.score >= 50 ? 'fair' : 'low';
-    }
-
-    clearNode(els.scoreDetails);
-    const detailFrag = document.createDocumentFragment();
-    [
-        `来源 ${sourceLabel}`,
-        getPreferenceSettings().some(item => item.score !== item.defaultScore) ? '自定义偏好' : '默认偏好',
-        `基础 ${scoreData.details.base}`,
-        `热度 ${scoreData.details.heat}`,
-        `偏好 ${scoreData.details.preference}`
-    ].forEach(text => {
+    els.scoreDetails.replaceChildren(...[
+        `基础 ${details.base}`,
+        `热度 ${details.heat}`,
+        `偏好 ${details.preference}`
+    ].map(text => {
         const span = document.createElement('span');
         span.textContent = text;
-        detailFrag.appendChild(span);
-    });
-    els.scoreDetails.appendChild(detailFrag);
+        return span;
+    }));
 
-    if (els.reportArea) {
-        clearNode(els.prosList);
-        clearNode(els.consList);
-
-        if (scoreData.report.pros.length > 0) {
-            const prosFrag = document.createDocumentFragment();
-            scoreData.report.pros.forEach(p => {
-                const li = document.createElement('li');
-                li.className = 'flex gap-2 items-start';
-                const icon = createIcon('plus', 'h-3 w-3 shrink-0 text-green-500 mt-1');
-                const span = document.createElement('span');
-                span.textContent = p;
-                li.appendChild(icon);
-                li.appendChild(span);
-                prosFrag.appendChild(li);
-            });
-            els.prosList.appendChild(prosFrag);
-        } else {
-            const li = document.createElement('li');
-            li.className = 'text-cinema-400 italic';
-            li.textContent = '暂无突出亮点';
-            els.prosList.appendChild(li);
-        }
-
-        if (scoreData.report.cons.length > 0) {
-            const consFrag = document.createDocumentFragment();
-            scoreData.report.cons.forEach(c => {
-                const li = document.createElement('li');
-                li.className = 'flex gap-2 items-start';
-                const icon = createIcon('minus', 'h-3 w-3 shrink-0 text-accent-red mt-1');
-                const span = document.createElement('span');
-                span.textContent = c;
-                li.appendChild(icon);
-                li.appendChild(span);
-                consFrag.appendChild(li);
-            });
-            els.consList.appendChild(consFrag);
-        } else {
-            const li = document.createElement('li');
-            li.className = 'text-cinema-400 italic';
-            li.textContent = '暂无明显缺点';
-            els.consList.appendChild(li);
-        }
+    const note = adjustments.join('') || (details.base + details.heat + details.preference !== score
+        ? '总分按未取整的分项计算。' : '');
+    if (note) {
+        const explanation = document.createElement('span');
+        explanation.className = 'score-note';
+        explanation.textContent = note;
+        els.scoreDetails.append(explanation);
     }
+
+    // The stored default wording (e.g. "符合喜剧偏好") can contradict a
+    // custom weight. Use the effective sign without altering shared scoring.
+    const labels = new Map(matches.map(item => [item.reason, effect(item)]));
+    const label = value => labels.get(value) || value;
+    renderScoreList(els.prosList, report.pros.map(label), '暂无突出亮点');
+    renderScoreList(els.consList, report.cons.map(label), '暂无明显提示');
 }
 
 function createPosterContext(candidate, enrichmentQuery, viewModel, searchId, searchOptions, loadId) {
@@ -2677,10 +2676,15 @@ function renderViewModel(viewModel, posterContext, { isUpdate = false } = {}) {
         els.profilePanel.open = stickyHeaderMedia.matches;
     }
     setText(els.title, viewModel.title);
+    // CSS scales the display face to the available column and wraps long titles.
+    // Latin text typically occupies about half a CJK character per letter.
+    const units = [...viewModel.title].reduce((n, c) => n + (c.codePointAt(0) < 128 ? 0.56 : 1), 0);
+    els.title.style.setProperty('--title-units', String(Math.max(1, units)));
     setPageTitle(viewModel.title && viewModel.title !== '—' ? `《${viewModel.title}》` : '');
     setText(els.subTitle, viewModel.subtitle);
+    setText(els.duration, describeDuration(viewModel.detail, activeDetailState?.requestedSeason));
     renderGenres(viewModel.genres);
-    renderSynopsis(viewModel.overviewSource, viewModel.summary);
+    renderSynopsis(viewModel.overviewSource, viewModel.summary, !isUpdate);
     loadPoster(viewModel.posterUrl, viewModel.title, posterContext);
     renderTmdbProfile(viewModel);
     renderViewModelScore(viewModel);
@@ -3300,7 +3304,7 @@ function renderResourceResult({ result: resourceResult, newUrls, refreshFailed }
 
 function updateCompletedResourceStatus({ result, newUrls, refreshPending, refreshFailed }) {
     if (refreshPending || refreshFailed) return;
-    const update = newUrls?.size ? `，本次新增 ${newUrls.size} 条` : '，暂无新增';
+    const update = newUrls?.size ? `本次新增 ${newUrls.size} 条` : '暂无新增';
     const partial = result.partial || result.resourceMeta?.partial;
     const totalSources = result.resources.length + result.zuidouyinResources.length + result.wpzysResources.length + result.quarkChannelResources.length;
     const attempted = Number(result.resourceMeta?.attemptedPages);
@@ -3308,7 +3312,10 @@ function updateCompletedResourceStatus({ result, newUrls, refreshPending, refres
         : Number.isFinite(attempted) && attempted < totalSources
             ? `已扫描 ${attempted}/${totalSources} 个来源，未扫描的帖子仍可直接打开`
             : '资源扫描完成';
-    setResourceStatus(completion + (newUrls ? update : partial ? '，已保留可用结果' : ''), false, Boolean(newUrls));
+    // The disclosure already explains an incomplete scan below the filters.
+    const status = partial ? (newUrls ? update : '资源扫描部分完成，已保留可用结果')
+        : newUrls ? `${completion}，${update}` : completion;
+    setResourceStatus(status, false, Boolean(newUrls));
 }
 
 function scheduleResourceLoad(candidate, searchId, searchOptions, loadId) {
@@ -3445,7 +3452,7 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
     const enrichmentQuery = candidate.title || candidate.originalTitle || query;
     setEnrichmentStatus(els.wikiStatus, '正在补充中文 Wikipedia 简介…', true);
 
-    DoubanAPI.search(enrichmentQuery, searchOptions).then(async doubanSearchResult => {
+    const douban = DoubanAPI.search(enrichmentQuery, searchOptions).then(async doubanSearchResult => {
         if (!isActiveSearch(searchId, loadId)) return;
         const doubanCandidates = Array.isArray(doubanSearchResult) ? doubanSearchResult : [];
         const doubanMatch = pickBestDoubanMatch(
@@ -3472,7 +3479,7 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
         }
     }).catch(error => { if (error?.name !== 'AbortError') console.debug('Douban enrichment skipped:', error); });
 
-    WikiAPI.getSummary(enrichmentQuery, {
+    const wiki = WikiAPI.getSummary(enrichmentQuery, {
         ...searchOptions, mediaType: candidate.mediaType, year: candidate.year, mediaId: candidate.id
     }).then(wikiResult => {
         if (!isActiveSearch(searchId, loadId)) return;
@@ -3490,6 +3497,10 @@ function startMetadataEnrichments(candidate, query, viewModel, searchId, searchO
         if (isActiveSearch(searchId, loadId)) setEnrichmentStatus(els.wikiStatus, viewModel.overviewSource === 'ZH.WIKIPEDIA'
             ? '本次未能更新，已保留已有中文 Wikipedia 简介' : '暂无中文 Wikipedia 补充');
         console.debug('Wiki enrichment skipped:', error);
+    });
+
+    void Promise.allSettled([douban, wiki]).then(() => {
+        if (isActiveSearch(searchId, loadId)) els.scoreShortcut.setAttribute('aria-busy', 'false');
     });
 
     if (!viewModel.posterUrl && !viewModel.detail) void startPosterFallback(candidate, enrichmentQuery, viewModel, searchId, searchOptions, loadId);
@@ -3534,6 +3545,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
     if (!retained) resetRatingBoxes();
     setEnrichmentStatus(els.wikiStatus, '等待详情确认后补充简介');
     setEnrichmentStatus(els.posterStatus, '等待详情确认后补充数据');
+    els.scoreShortcut.setAttribute('aria-busy', 'true');
     hideCandidatePicker();
     hideActorResults();
     els.error.classList.add('hidden');
@@ -3641,7 +3653,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
             }
             if (activeDetailState?.viewModel === viewModel) {
                 activeDetailState.detailConfirmed = true;
-                renderRecentWorks({ id: selectedCandidate.id, mediaType: selectedCandidate.mediaType, title: viewModel.title });
+                renderRecentWorks({ id: selectedCandidate.id, mediaType: selectedCandidate.mediaType, title: viewModel.title, season: requestedSeason });
                 renderFavoriteToggle();
             }
             setSearchStatus(`已找到“${viewModel.title}”，详情已加载`);
@@ -3657,6 +3669,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
                 if (deferEnrichments) {
                     // The title came from the link itself; until TMDB confirms
                     // the entry, it must not stand as the page heading.
+                    els.scoreShortcut.setAttribute('aria-busy', 'false');
                     setText(els.title, seasonMissing ? '所选季度不存在' : entryMissing ? '条目不存在' : '作品尚未确认');
                     setPageTitle();
                 }
@@ -3777,12 +3790,12 @@ function renderFavorites() {
         chip.type = 'button';
         chip.className = 'favorite-row';
         const title = document.createElement('span');
-        title.className = 'min-w-0 wrap-anywhere text-sm font-semibold';
+        title.className = 'min-w-0 wrap-anywhere font-semibold';
         title.textContent = item.title;
         const meta = document.createElement('span');
-        meta.className = 'shrink-0 text-xs text-cinema-400';
+        meta.className = 'favorite-meta';
         meta.textContent = [item.mediaType === 'movie' ? '电影' : '剧集', item.year].filter(Boolean).join(' · ');
-        chip.append(title, meta, createIcon('external', 'h-4 w-4 shrink-0 text-cinema-400'));
+        chip.append(title, meta, createIcon('arrow', 'catalog-arrow'));
         chip.addEventListener('click', () => {
             closeFavorites({ restoreFocus: true });
             // Open through the same validated path as a shared link.
@@ -3833,6 +3846,72 @@ function toggleFavorite() {
     showToast(saved ? '已取消收藏' : '已添加到「我的收藏」');
 }
 
+// Searches replay a query. A viewed work must reopen the confirmed TMDB item.
+const RECENT_WORKS_KEY = 'iplay_recent_works';
+
+function readRecentWorks() {
+    try {
+        const stored = JSON.parse(window.localStorage.getItem(RECENT_WORKS_KEY) || '[]');
+        return Array.isArray(stored) ? stored : [];
+    } catch {
+        return [];
+    }
+}
+
+function renderRecentWorks(work) {
+    const panel = document.getElementById('recentWorks');
+    const list = document.getElementById('recentList');
+    const items = readRecentWorks();
+    if (work) items.unshift(work);
+    const recent = [];
+    for (const item of items) {
+        if (!item || !/^[1-9]\d{0,11}$/.test(String(item.id)) || !['movie', 'tv'].includes(item.mediaType)
+            || typeof item.title !== 'string' || !item.title.trim()) continue;
+        const id = Number(item.id);
+        const { mediaType } = item;
+        if (recent.some(other => other.id === id && other.mediaType === mediaType)) continue;
+        const season = mediaType === 'tv' && /^[1-9]\d?$/.test(String(item.season)) ? Number(item.season) : null;
+        recent.push({ id, mediaType, title: item.title.trim(), season });
+        if (recent.length === 5) break;
+    }
+    if (work) {
+        try {
+            window.localStorage.setItem(RECENT_WORKS_KEY, JSON.stringify(recent));
+        } catch {
+            // A storage restriction must not fail an otherwise successful detail lookup.
+            return;
+        }
+    }
+    panel.hidden = !recent.length;
+    list.replaceChildren();
+    for (const { id, mediaType, title, season } of recent) {
+        const row = document.createElement('li');
+        const link = document.createElement('a');
+        const params = new window.URLSearchParams({ id, type: mediaType, title });
+        if (season) params.set('season', season);
+        link.href = '?' + params;
+        const name = document.createElement('span');
+        name.textContent = title;
+        const type = document.createElement('span');
+        type.textContent = mediaType === 'movie' ? '电影' : season ? `剧集 · 第 ${season} 季` : '剧集';
+        link.append(name, type, createIcon('arrow'));
+        row.appendChild(link);
+        list.appendChild(row);
+    }
+}
+
+document.getElementById('clearRecentWorks').addEventListener('click', () => {
+    try {
+        window.localStorage.removeItem(RECENT_WORKS_KEY);
+    } catch {
+        showToast('无法清除记录，请检查浏览器存储权限');
+        return;
+    }
+    renderRecentWorks();
+    els.input.focus();
+    setSearchStatus('已清除最近查看记录');
+});
+
 const RECENT_SEARCH_KEY = 'iplay_recent_searches';
 const RECENT_SEARCH_LIMIT = 6;
 const EXAMPLE_SEARCHES = ['繁花', '流浪地球2', '胡歌'];
@@ -3879,6 +3958,7 @@ function renderQuickSearches() {
         chip.type = 'button';
         chip.className = 'quick-chip truncate';
         chip.textContent = query;
+        chip.title = query;
         chip.addEventListener('click', () => {
             els.input.value = query;
             void handleSearch();
@@ -3888,7 +3968,7 @@ function renderQuickSearches() {
     if (recent.length) {
         const clear = document.createElement('button');
         clear.type = 'button';
-        clear.className = 'min-h-11 px-2 font-mono text-xs text-cinema-400 underline-offset-4 hover:text-cinema-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-red';
+        clear.className = 'quick-clear';
         clear.textContent = '清除';
         clear.setAttribute('aria-label', '清除最近搜索');
         clear.addEventListener('click', () => {
@@ -4323,37 +4403,6 @@ els.actorSortToggle?.addEventListener('click', () => {
 });
 
 renderQuickSearches();
+renderRecentWorks();
 renderFavorites();
 void restoreUrlState();
-
-
-function renderRecentWorks(work) {
-    const panel = document.getElementById('recentWorks');
-    try {
-        const key = 'iplay_recent_works';
-        const parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
-        const items = (Array.isArray(parsed) ? [work, ...parsed] : [work])
-            .filter(item => item && Number.isSafeInteger(Number(item.id)) && ['movie', 'tv'].includes(item.mediaType) && typeof item.title === 'string');
-        const recent = items.filter((item, i) => items.findIndex(other => other.id === item.id && other.mediaType === item.mediaType) === i).slice(0, 5);
-        if (work) window.localStorage.setItem(key, JSON.stringify(recent));
-        panel.hidden = !recent.length;
-        const heading = document.createElement('h2');
-        heading.textContent = '最近查看';
-        panel.replaceChildren(heading);
-        for (const item of recent) {
-            const link = document.createElement('a');
-            link.href = '?' + new window.URLSearchParams({ id: item.id, type: item.mediaType, title: item.title });
-            link.textContent = item.title;
-            link.className = 'quick-chip';
-            panel.append(link);
-        }
-        const clear = document.createElement('button');
-        clear.textContent = '清除记录';
-        clear.onclick = () => {
-            panel.hidden = true;
-            window.localStorage.removeItem(key);
-        };
-        panel.append(clear);
-    } catch { panel.hidden = true; }
-}
-renderRecentWorks();

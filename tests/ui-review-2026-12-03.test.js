@@ -1,3 +1,4 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { createResourceWorkMatcher } from '../worker/resources.js';
 
 const main = await readFile(new URL('../js/main.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
+const css = styles;
 
 test('resource posts that name the work but hold a game or an audiobook are dropped', () => {
     const matches = createResourceWorkMatcher('庆余年', 'tv');
@@ -39,7 +40,7 @@ test('the detail line does not show the TMDB id next to the TMDB rating', () => 
 
 test('mobile controls reach 44px and inputs do not trigger iOS zoom', () => {
     assert.match(css, /\.quick-chip \{[^}]*min-height: 2\.75rem/);
-    assert.match(css, /\.res-filter-btn::after, \.res-clear::after \{ position: absolute; inset: -0\.25rem 0;/);
+    assert.match(css, /\.res-filter-btn, \.res-clear,[^{]+\{\s*min-height: 2\.75rem;/);
     assert.match(main, /min-h-11 w-20 [^']*text-base/);
     assert.match(main, /input\.validity\.valid/);
 });
@@ -53,5 +54,7 @@ test('the floating search button stays off the row controls and the footer on ph
 
 test('share contents are visible text, not only a tooltip', () => {
     assert.match(main, /link-contents/);
-    assert.match(main, /contents\.textContent = outcome\.detail \? `内容：\$\{outcome\.detail\}`/);
+    assert.match(main, /outcome\.detail === row\.querySelector\('\.link-title'\)\?\.textContent/);
+    assert.match(main, /contents\.textContent = detail \? `内容：\$\{detail\}`/);
+    assert.match(main, /summary\.textContent = '原始信息'/);
 });

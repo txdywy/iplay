@@ -44,6 +44,12 @@ test('fatal preference matches cap the recommendation below 60', () => {
     });
 
     assert.ok(result.score <= 59);
+    assert.match(result.adjustments.join(''), /七折.*59/);
+});
+
+test('score notes distinguish missing data from rounding and genre adjustments', () => {
+    assert.deepEqual(calculateRecommendationScore({ rating: 7 }).adjustments, ['简介资料不足，扣 2 分。']);
+    assert.deepEqual(calculateRecommendationScore({ rating: 7, hasWiki: true }).adjustments, []);
 });
 
 test('duplicate and prototype-like genre names cannot inflate or corrupt the score', () => {

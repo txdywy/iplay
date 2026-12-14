@@ -1,3 +1,4 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -28,7 +29,7 @@ test('static shell keeps project-site assets relative and exposes recovery regio
     assert.match(indexHtml, /id="actorFilters"/);
     assert.match(indexHtml, /id="actorLoadMore"/);
     assert.match(indexHtml, /id="showCover"[^>]*width="400"[^>]*height="600"[^>]*loading="eager"[^>]*decoding="async"[^>]*fetchpriority="high"/);
-    assert.match(indexHtml, /id="searchButton"[^>]*>[\s\S]*?<svg/);
+    assert.match(indexHtml, /id="searchButton"[^>]*aria-label="搜索"[^>]*>\s*<span>搜索<\/span>/);
 });
 
 test('release versions and cache-busted static imports stay consistent', () => {
@@ -82,7 +83,7 @@ test('the CSP lets the page reach the Worker that js/api.js calls', async () => 
 });
 
 test('the page requests every font weight the stylesheet uses', async () => {
-    const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
+    const css = styles;
     const used = [...css.matchAll(/font-weight:\s*(\d{3})/g)].map(match => Number(match[1]));
     // Tailwind weight utilities in the markup and the modules count as well.
     const utilityWeights = { thin: 100, extralight: 200, light: 300, normal: 400, medium: 500, semibold: 600, bold: 700, extrabold: 800, black: 900 };
@@ -115,7 +116,7 @@ function enclosingMedia(css, index) {
 }
 
 test('the hero image preloads match the stylesheet breakpoint', async () => {
-    const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
+    const css = styles;
     const heroImages = [...css.matchAll(/url\("\.\.\/(assets\/[^"]+)"\)/g)]
         .map(match => ({ path: match[1], media: enclosingMedia(css, match.index) }));
     assert.deepEqual(heroImages.map(image => image.path), ['assets/cinema-small.webp', 'assets/cinema.webp']);

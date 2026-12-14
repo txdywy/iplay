@@ -1,6 +1,6 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { DEFAULT_AMBIENT, pickAmbientColor, rgbToOklch } from '../js/ambient.js';
 
 function image(colors) {
@@ -45,17 +45,10 @@ test('greyscale, transparent and empty images keep the house light', () => {
     assert.deepEqual(pickAmbientColor(null), DEFAULT_AMBIENT);
 });
 
-test('ambient colours support reduced motion and decorative heading labels', async () => {
-    const [css, html] = await Promise.all([
-        readFile('css/input.css', 'utf8'), readFile('index.html', 'utf8')
-    ]);
-    assert.match(css, /@property --ambient-h \{ syntax: "<number>"; inherits: true; initial-value: 55; \}/);
-    // The crossfade runs on the stage light alone, not on every inheriting element.
-    assert.match(css, /body::before \{\n {2}transition: --ambient-h 1\.4s/);
-    assert.doesNotMatch(css, /:root \{[^}]*transition: --ambient/);
-    assert.match(css, /prefers-reduced-motion: reduce\) \{ body::before \{ transition: none; \} \}/);
-    assert.match(css, /content: attr\(data-eyebrow\) \/ "";/);
-    for (const eyebrow of ['SYNOPSIS', 'CAST &amp; DETAILS', 'WHERE TO WATCH', 'FOR YOU']) {
-        assert.ok(html.includes(`data-eyebrow="${eyebrow}"`), eyebrow);
-    }
+test('only the poster light fades, while reduced motion and a stable text colour are preserved', () => {
+    assert.match(styles, /@property --ambient-h \{ syntax: "<number>"; inherits: true; initial-value: 55; \}/);
+    assert.match(styles, /body::before \{\n {2}transition: --ambient-h 320ms/);
+    assert.doesNotMatch(styles, /:root \{[^}]*transition: --ambient/);
+    assert.match(styles, /prefers-reduced-motion: reduce\) \{ body::before \{ transition: none; \} \}/);
+    assert.match(styles, /--paper: var\(--color-cinema-100\)/);
 });

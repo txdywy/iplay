@@ -1045,6 +1045,37 @@ async function runCastAccessibilityAndFocusFlow() {
     assert.equal(await evaluate("document.querySelector('#profilePanel').open"), true);
 }
 
+async function runRecentWorksFlow() {
+    const entries = Array.from({ length: 7 }, (_, index) => ({
+        id: 140 + index, mediaType: 'tv', title: '长片名'.repeat(20), season: 2
+    }));
+    entries.unshift(null, { ...entries[0], id: -1 }, { ...entries[0], id: '140' });
+    await evaluate(`localStorage.setItem('iplay_recent_works', ${JSON.stringify(JSON.stringify(entries))})`);
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("history.state?.kind === 'home' && document.querySelector('#recentList a')");
+    assert.deepEqual(await evaluate(`(() => {
+        const links = document.querySelectorAll('#recentList a');
+        const params = new URL(links[0].href).searchParams;
+        return [links.length, params.get('season'), params.get('id'), new URL(links[1].href).searchParams.get('id'),
+            document.documentElement.scrollWidth <= innerWidth + 1];
+    })()`), [5, '2', '140', '141', true]);
+
+    await search('Test Movie');
+    await assertSearchReady('Test Movie');
+    await waitFor("!document.querySelector('#favoriteToggle').disabled && document.querySelector('#recentList a span').textContent === 'Test Movie'");
+    await evaluate("document.querySelector('#scoreShortcut').click()");
+    assert.equal(await evaluate('document.activeElement.id'), 'recommendationHeading');
+    await evaluate('history.back()');
+    await waitFor("history.state?.kind === 'home' && document.querySelector('#recentList a').offsetHeight > 0");
+    assert.equal(await evaluate("new URL(document.querySelector('#recentList a').href).searchParams.get('id')"), '100');
+    assert.deepEqual(await evaluate(`(() => {
+        const searches = localStorage.getItem('iplay_recent_searches');
+        document.querySelector('#clearRecentWorks').click();
+        return [document.querySelector('#recentWorks').hidden, document.activeElement.id,
+            localStorage.getItem('iplay_recent_works'), searches === localStorage.getItem('iplay_recent_searches')];
+    })()`), [true, 'searchInput', null, true]);
+}
+
 async function runNarrowDetailFlow() {
     await command('Page.setFontSizes', { fontSizes: { standard: 20 } });
     await command('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, deviceScaleFactor: 1, mobile: true });
@@ -1263,7 +1294,7 @@ async function runActorResponsivePosterFlow() {
         for (const [width, deviceScaleFactor, expectedSourceWidth, standardFontSize = 16, scrollbarWidth = 0] of [
             [390, 1, 185], [390, 2, 342], [640, 1, 185], [768, 1, 185],
             [1024, 1, 185], [1280, 1, 342], [1472, 1, 342], [1472, 2, 500],
-            [640, 1, 342, 20], [900, 1, 342, 20], [768, 1, 185, 16, 16]
+            [320, 1, 185, 20], [640, 1, 342, 20], [900, 1, 342, 20], [768, 1, 185, 16, 16]
         ]) {
             // Resize an empty document so the previous page cannot start an
             // image request for its new DPR while the next navigation begins.
@@ -2529,10 +2560,11 @@ try {
     await runDesktopSearchPopupFlow();
     await runCastAccessibilityAndFocusFlow();
     await runNarrowDetailFlow();
+    await runRecentWorksFlow();
     await runHeroArtworkFlow();
     assert.deepEqual(await evaluate('window.__cspViolations || []'), [], 'the page must not trigger CSP violations');
     assert.deepEqual(browserExceptions, [], 'browser flows must complete without uncaught application exceptions');
-    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'immediate-resource-scan-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
+    console.log(JSON.stringify({ browserSmoke: 'passed', viewports: ['390x844', '1024x850', '1280x900'], flows: ['recent-works-and-score-shortcut', 'same-url-history-restoration', 'long-resource-titles-and-keyboard-expansion', 'complete-resource-visibility', 'unscanned-resource-status', 'actor-responsive-posters', 'detail-retry-preserves-enrichment', 'detail-retry-recovery-identity', 'shared-identity-validation', 'canonical-enrichment', 'requested-season-validation', 'alternating-provider-retry', 'canonical-detail-retry-resources', 'updated-poster', 'poster-fallback-detail-races', 'resource-retry-preserves-links', 'fresh-resource-cache-skips-rescan', 'resource-cache-refresh-and-quark-status', 'selected-actor-retry', 'shared-actor-retry', 'shared-type-validation', 'immediate-resource-scan-and-rating-visibility', 'resource-partial-retry', 'wpzy-reply-vip-restrictions', 'wpzy-login-maintenance', 'stale-search', 'stale-actor-search', 'empty-actor', 'progressive-detail', 'detail-retry', 'resource-retry-after-detail-retry', 'poster-tmdb-identity', 'broken-poster', 'exhausted-poster', 'unsafe-poster', 'actor-search-and-id-navigation', 'exact-actor-intent', 'prefetched-follow-up', 'actor-candidate-picker-and-reload', 'actor-candidate-race', 'actor-pagination-and-filter-retry', 'medium-actor-confirmation', 'rapid-actor-filter-switch', 'canonical-deep-link-and-sharing', 'desktop-reduced-motion', 'result-layout-order-and-scroll', 'preference-panel-and-csp', 'search-shortcut-clear-and-favorites', 'desktop-search-popup-and-focus', 'cast-accessibility-and-focus', 'hero-artwork-and-ambient-navigation'] }));
 } finally {
     socket.close();
 }

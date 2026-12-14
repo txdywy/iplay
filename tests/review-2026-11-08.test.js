@@ -1,3 +1,4 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -166,7 +167,7 @@ test('an emptied preference field keeps the default instead of saving 0', t => {
 
 test('the toast preserves horizontal centering when it moves into view', async () => {
     const [html, css, main] = await Promise.all([
-        readFile('index.html', 'utf8'), readFile('css/input.css', 'utf8'), readFile('js/main.js', 'utf8')
+        readFile('index.html', 'utf8'), styles, readFile('js/main.js', 'utf8')
     ]);
     assert.match(html, /id="toast"[^>]*-translate-x-1\/2 translate-y-20[^>]*transition-\[translate,opacity\]/);
     assert.match(css, /\.toast-visible\s*\{\s*translate: -50% 0;/);
