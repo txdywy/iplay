@@ -54,7 +54,8 @@
   @keyframes still-enter { from { opacity: 0; } }
 }
 
-.work-poster { grid-area: poster; }
+/* Keep the cover beside the first line even when the title outgrows it. */
+.work-poster { grid-area: poster; align-self: start; }
 #showCover {
   border-radius: 0.375rem;
   box-shadow: 0 14px 39px #0006, 0 12px 52px -16px oklch(52% var(--ambient-c) var(--ambient-h) / 0.25);
@@ -223,7 +224,7 @@
     column-gap: 2rem;
     row-gap: 1rem;
   }
-  .work-poster, .work-actions { align-self: start; }
+  .work-actions { align-self: start; }
   .work-actions, .work-ratings, .score-explainer { justify-content: flex-start; }
   .work-actions { column-gap: 0.75rem; }
   #scoreShortcut { justify-self: start; align-self: center; }

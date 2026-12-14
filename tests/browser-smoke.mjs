@@ -1091,6 +1091,13 @@ async function runNarrowDetailFlow() {
             return rect.right <= hero.right && rect.left >= hero.left && element.scrollWidth <= element.clientWidth + 1;
         });
     })()`), true, 'rating and actions must fit inside the card at 320px with a larger default font');
+    assert.equal(await evaluate(`(() => {
+        const heading = document.querySelector('#showTitle');
+        heading.textContent = '一部拥有超长片名的电影 · A Very Long Movie Title';
+        const title = heading.getBoundingClientRect();
+        const poster = document.querySelector('#showCover').getBoundingClientRect();
+        return title.height > poster.height && title.left >= poster.right && Math.abs(title.top - poster.top) < 1;
+    })()`), true, 'a tall title must start beside the poster even when fonts wrap differently');
     await command('Page.setFontSizes', { fontSizes: { standard: 16 } });
 }
 
