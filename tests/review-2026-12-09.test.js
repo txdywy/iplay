@@ -1,3 +1,4 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { createResourceTitleMatcher } from '../worker/resources.js';
 
 const main = await readFile(new URL('../js/main.js', import.meta.url), 'utf8');
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
-const css = await readFile(new URL('../css/input.css', import.meta.url), 'utf8');
+const css = styles;
 
 test('a share title names the work loosely, garbled releases included', () => {
     const names = createLooseNameCheck(['庆余年']);

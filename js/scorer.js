@@ -265,18 +265,22 @@ export function calculateRecommendationScore(data = {}) {
     preferenceScore = Math.max(0, Math.min(20, preferenceScore));
 
     let totalScore = baseScore + heatScore + preferenceScore;
+    const adjustments = [];
 
     if (hasFatalFlaw) {
         totalScore = Math.min(totalScore * 0.7, 59);
+        adjustments.push('强烈不喜欢的题材会让总分打七折，最高 59 分。');
         report.cons.unshift('⚠️ 严重触及雷区 (包含你讨厌的元素)');
     }
 
     if (!hasWiki && (!data.summary || data.summary.length < 10)) {
         totalScore -= 2;
+        adjustments.push('简介资料不足，扣 2 分。');
     }
 
     return {
         score: Math.min(100, Math.max(0, Math.round(totalScore))),
+        adjustments,
         details: {
             base: Math.round(baseScore),
             heat: Math.round(heatScore),

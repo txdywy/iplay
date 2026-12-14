@@ -1,48 +1,51 @@
+import { styles } from './helpers/style-source.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 const [html, main, css] = await Promise.all([
-    readFile('index.html', 'utf8'), readFile('js/main.js', 'utf8'), readFile('css/input.css', 'utf8')
+    readFile('index.html', 'utf8'), readFile('js/main.js', 'utf8'), styles
 ]);
 
-test('the score ring keeps the existing score elements and adds a tier', () => {
-    assert.match(html, /id="scoreRing" class="score-ring">\s*<span id="recScore"/);
-    assert.match(html, /id="recBar"/);
-    assert.match(main, /scoreRing\.dataset\.tier = /);
-    assert.match(css, /conic-gradient\(var\(--ring\) calc\(var\(--score, 0\) \* 360deg\)/);
+test('the first view names both scales and links to the recommendation basis', () => {
+    const shortcut = html.slice(html.indexOf('id="scoreShortcut"'), html.indexOf('<div class="work-body">'));
+    assert.match(shortcut, /aria-controls="recommendationHeading"/);
+    assert.match(shortcut, /iPlay 推荐 <strong id="recScore"><\/strong> \/100/);
+    assert.match(shortcut, /id="tmdbRatingMax">\/10/);
+    assert.match(shortcut, /id="scoreReason"/);
+    assert.match(shortcut, /id="scoreBasis">查看依据/);
+    assert.doesNotMatch(html, /id="(?:scoreRing|recBar)"/);
+    assert.match(main, /scoreShortcut\.setAttribute\('aria-busy', 'false'\)/);
 });
 
 test('motion is optional and the sticky bar never overflows the page', () => {
-    assert.match(css, /@media \(prefers-reduced-motion: no-preference\) \{ @supports \(animation-timeline: view\(\)\)/);
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^@]*?\.fade-up, \.favorites-panel:popover-open \{ animation: none;/);
     const declarations = css.replace(/\/\*[\s\S]*?\*\//g, '');
     assert.doesNotMatch(declarations, /100vw/, '100vw includes a classic scrollbar and causes horizontal overflow');
     assert.doesNotMatch(css, /^html \{[^}]*scroll-behavior: smooth/m, 'scripted scrolls choose their own behaviour');
 });
 
-test('the home-page pulse runs on the compositor and stops for reduced motion', () => {
-    const keyframes = /@keyframes pulse-dot \{([\s\S]*?)\n\}/.exec(css)?.[1] || '';
-    const animated = new Set([...keyframes.matchAll(/([a-z-]+)\s*:/g)].map(match => match[1]));
-    assert.deepEqual([...animated].sort(), ['opacity', 'transform'], 'box-shadow or other paint properties restyle on every frame');
-    assert.match(css, /\.search-eyebrow::after \{[^}]*animation: pulse-dot [^}]*\}/);
-    assert.match(css, /\.search-eyebrow \{[^}]*position: relative;/, 'the ring is positioned against the pill');
-    assert.equal([...css.matchAll(/animation: pulse-dot\b/g)].length, 1);
-    const reduced = /@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/.exec(css)?.[1] || '';
-    assert.match(reduced, /\.search-eyebrow::after \{ display: none; \}/);
+test('the home page has a single work history inside main, after the search', () => {
+    assert.doesNotMatch(html.slice(0, html.indexOf('</head>')), /<section\b/);
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+    assert.equal(new Set(ids).size, ids.length, 'shell IDs must be unique');
+    assert.ok(html.indexOf('id="quickSearches"') < html.indexOf('<main'));
+    assert.match(html, /<main[^>]+>\s*<section id="recentWorks" hidden aria-labelledby="recentHeading">/);
+    assert.match(html, /id="clearRecentWorks"/);
+    assert.match(css, /\.search-intro h1 \{[^}]+var\(--font-display\)/);
+    assert.doesNotMatch(css, /pulse-dot|\.search-eyebrow/);
 });
 
-test('the three resource sources are told apart by colour, icon and count', () => {
-    const columns = [['res-quark', 'quarkUrlList', 'quarkCount'], ['res-posts', 'resourceList', 'postsCount'], ['res-forum', 'wpzysResourceList', 'forumCount']];
-    for (const [accent, list, count] of columns) {
-        assert.match(html, new RegExp(`class="[^"]*res-col ${accent}"`));
-        assert.match(html, new RegExp(`id="${list}" class="link-list" data-count-target="${count}"`));
-        assert.match(css, new RegExp(`\\.${accent} \\{ --res-accent: oklch\\(`));
+test('resource sources keep their icon, labels and counts while status carries colour', () => {
+    const columns = [['res-quark', 'quarkUrlList', 'quarkCount'], ['res-posts', 'resourceList', 'postsCount'], ['res-forum', 'wpzysResourceList', 'forumCount'],
+        ['res-zdy', 'zuidouyinResourceList', 'zuidouyinCount'], ['res-tg', 'quarkChannelResourceList', 'quarkChannelCount'], ['res-agg', 'aggregateList', 'aggregateCount']];
+    for (const [name, list, count] of columns) {
+        assert.match(html, new RegExp(`class="[^"]*res-col ${name}"`));
+        assert.match(html, new RegExp(`id="${list}" class="link-list[^"]*" data-count-target="${count}"`));
     }
-    // Every source column has a badge: three forum sources, 醉都音, the
-    // Telegram channels and the aggregate module.
     assert.equal((html.match(/class="res-badge"/g) || []).length, 6);
-    for (const accent of ['res-zdy', 'res-tg', 'res-agg']) assert.match(css, new RegExp(`\\.${accent} \\{ --res-accent: oklch\\(`));
-    assert.match(main, /iconName: 'cloud',\n\s+iconClass: 'res-icon/);
+    assert.match(css, /\.link-tag-available, \.link-tag-match \{ color: var\(--available\)/);
+    assert.match(css, /\.link-tag-unavailable \{ color: var\(--unavailable\)/);
     assert.match(main, /function setResourceCount\(container, count\)/);
 });
 
@@ -78,7 +81,7 @@ test('the aggregate module is its own verified section inside the resources, wir
     assert.match(main, /ResourceAPI\.aggregate\(query, searchOptions, \{ refresh, resume, identity \}\)/);
     assert.match(main, /void loadAggregate\(candidate, searchId, searchOptions, loadId\)/);
     assert.match(main, /tags: aggregateTags/);
-    assert.match(css, /\.res-agg \{ --res-accent: oklch\(/);
+    assert.match(css, /\.res-count::after/);
     assert.doesNotMatch(css, /\.resources-grid > \.res-agg \{ grid-column: 1 \/ -1; \}/, 'it is an ordinary column like the others');
     assert.match(css, /\.link-tag-match/);
 });
