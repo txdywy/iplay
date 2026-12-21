@@ -20,7 +20,6 @@ import {
     readJsonWithLimit,
     releaseUpstreamResponse,
     remainingDeadlineMs,
-    scheduleCachePut,
     serveCachedJson,
     validateOptionalYear,
     validatePositiveInteger,
@@ -217,7 +216,6 @@ async function searchZhWikiTitles(query, deadline = null, { mediaType = null, ye
 }
 
 const WIKI_IDENTITY_TIMEOUT_MS = 3000;
-const WIKI_MISS_CACHE_SECONDS = 3600;
 
 // A series premiering in November or December is often dated the next year
 // on Wikipedia (繁花: 2023-12-27, listed as 2024), and one premiering in
@@ -335,19 +333,10 @@ export async function handleWikiZh(query, ctx, options = {}) {
         const fromLookup = await trySummaries(remaining, new Set(remaining));
         if (fromLookup) return cacheJson(ctx, cacheKey, fromLookup, 86400);
 
-        const miss = {
+        return jsonResponse({
             error: searchTitles.length || remaining.length ? "No matching media summary on zh.wikipedia" : "Not found on zh.wikipedia",
             lookup
-        };
-        // Remember a complete miss for a while: each repeat otherwise costs up
-        // to a dozen Wikipedia requests and invites its anonymous throttling.
-        // A failed title lookup or an expired deadline is not a complete miss.
-        if (lookup === "ok" && !isDeadlineExpired(deadline)) {
-            const response = jsonResponse(miss, 404, { "Cache-Control": `public, max-age=${WIKI_MISS_CACHE_SECONDS}` });
-            scheduleCachePut(ctx, cacheKey, response.clone());
-            return response;
-        }
-        return jsonResponse(miss, 404);
+        }, 404);
     } catch (e) {
         return errorResponse(e);
     }

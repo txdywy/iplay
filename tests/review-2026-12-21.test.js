@@ -2,28 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
-import worker from '../worker/_worker.js';
 import { createLooseNameCheck } from '../worker/aggregate.js';
 import * as scorer from '../js/scorer.js';
 
 const main = await readFile(new URL('../js/main.js', import.meta.url), 'utf8');
-
-function mockUpstreams(t, fetcher) {
-    const previous = { fetch: globalThis.fetch, caches: globalThis.caches };
-    const writes = [];
-    const store = new Map();
-    globalThis.fetch = fetcher;
-    globalThis.caches = { default: {
-        match: async key => store.get(key.url)?.clone() || null,
-        put: async (key, response) => { store.set(key.url, response); }
-    } };
-    t.after(() => Object.assign(globalThis, previous));
-    return { waitUntil(promise) { writes.push(promise); }, writes, store };
-}
-
-function request(path) {
-    return new Request(`https://worker.test${path}`, { headers: { 'cf-connecting-ip': encodeURIComponent(path) } });
-}
 
 test('the loose name check stays fast on repetitive names and titles', () => {
     // Han names also pass on any two adjacent characters, so 哈哈 matches.
@@ -46,43 +28,6 @@ test('the loose name check keeps its two-character gap', () => {
     assert.equal(names('a bxbc'), true, 'a gap may contain the next letter');
     assert.equal(names('xxabxc'), true);
     assert.equal(createLooseNameCheck(['庆余年'])('庆z余z年2 (2024)'), true);
-});
-
-test('a complete Wikipedia miss is cached briefly and served without upstream calls', async t => {
-    let calls = 0;
-    const ctx = mockUpstreams(t, async url => {
-        calls += 1;
-        const parsed = new URL(url);
-        if (parsed.searchParams.get('list') === 'search') return Response.json({ query: { search: [] } });
-        return Response.json({ query: { pages: [{ title: '不存在的片名', missing: true }] } });
-    });
-    const first = await worker.fetch(request('/api/wiki/zh?q=不存在的片名'), {}, ctx);
-    assert.equal(first.status, 404);
-    await Promise.all(ctx.writes);
-    assert.equal(ctx.store.size, 1);
-    const [cached] = ctx.store.values();
-    assert.equal(cached.status, 404);
-    assert.equal(cached.headers.get('cache-control'), 'public, max-age=3600');
-
-    const before = calls;
-    const second = await worker.fetch(request('/api/wiki/zh?q=不存在的片名'), {}, ctx);
-    assert.equal(second.status, 404);
-    assert.equal(calls, before, 'the cached miss answers without asking Wikipedia again');
-});
-
-test('a Wikipedia miss after a failed title lookup is not cached', async t => {
-    t.mock.method(console, 'warn', () => {});
-    t.mock.method(console, 'log', () => {});
-    const ctx = mockUpstreams(t, async url => {
-        const parsed = new URL(url);
-        if (parsed.searchParams.get('list') === 'search') return Response.json({ query: { search: [] } });
-        return new Response('busy', { status: 503 });
-    });
-    const response = await worker.fetch(request('/api/wiki/zh?q=暂时查不到'), {}, ctx);
-    assert.equal(response.status, 404);
-    assert.equal((await response.json()).lookup, 'failed');
-    await Promise.all(ctx.writes);
-    assert.equal(ctx.store.size, 0);
 });
 
 test('the score reports its cap and deduction so the panel can explain rounding', () => {

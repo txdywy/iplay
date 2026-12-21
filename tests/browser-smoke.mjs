@@ -1070,6 +1070,7 @@ async function runRecentWorksFlow() {
     assert.equal(await evaluate("new URL(document.querySelector('#recentList a').href).searchParams.get('id')"), '100');
     assert.deepEqual(await evaluate(`(() => {
         const searches = localStorage.getItem('iplay_recent_searches');
+        document.querySelector('#clearRecentWorks').focus();
         document.querySelector('#clearRecentWorks').click();
         return [document.querySelector('#recentWorks').hidden, document.activeElement.id,
             localStorage.getItem('iplay_recent_works'), searches === localStorage.getItem('iplay_recent_searches')];

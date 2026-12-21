@@ -8,21 +8,10 @@ import { tmdbDetail } from './fixtures/tmdb.js';
 function mockUpstreams(t, fetcher) {
     const previous = { fetch: globalThis.fetch, caches: globalThis.caches };
     const writes = [];
-    const puts = [];
     globalThis.fetch = fetcher;
-    globalThis.caches = { default: { match: async () => null, put: async (key, response) => { puts.push(response); } } };
+    globalThis.caches = { default: { match: async () => null, put: async () => {} } };
     t.after(() => Object.assign(globalThis, previous));
-    return { waitUntil(promise) { writes.push(promise); }, writes, puts };
-}
-
-// A rejected Wiki summary is never cached as an answer; only the miss itself
-// is remembered, briefly.
-async function assertOnlyWikiMissCached(ctx) {
-    await Promise.all(ctx.writes);
-    for (const response of ctx.puts) {
-        assert.equal(response.status, 404);
-        assert.equal(response.headers.get('cache-control'), 'public, max-age=3600');
-    }
+    return { waitUntil(promise) { writes.push(promise); }, writes };
 }
 
 function request(path) {
@@ -667,7 +656,7 @@ test('Wiki search never fetches an unrelated first result', async t => {
     const summaries = urls.filter(url => new URL(url).pathname.includes('/summary/'))
         .map(url => decodeURIComponent(new URL(url).pathname.split('/summary/')[1]));
     assert.deepEqual(summaries, [], 'standard names are resolved first and missing pages are never fetched');
-    await assertOnlyWikiMissCached(ctx);
+    assert.equal(ctx.writes.length, 0);
 });
 
 test('Wiki skips mismatched candidate summaries and uses the next year-matching page', async t => {
@@ -758,7 +747,7 @@ test('Wiki disambiguation summaries are not presented as a movie synopsis', asyn
         : Response.json({ query: { search: [{ title: 'Dune' }] } }));
     const response = await worker.fetch(request('/api/wiki/zh?q=Dune'), {}, ctx);
     assert.equal(response.status, 404);
-    await assertOnlyWikiMissCached(ctx);
+    assert.equal(ctx.writes.length, 0);
 });
 
 test('typed Wiki searches prefer the series page over its same-name novel', async t => {
@@ -781,7 +770,7 @@ test('typed Wiki queries reject novel-only results instead of replacing the seri
         : Response.json({ query: { search: [{ title: '三体' }] } }));
     const response = await worker.fetch(request('/api/wiki/zh?q=三体&type=tv&year=2023'), {}, ctx);
     assert.equal(response.status, 404);
-    await assertOnlyWikiMissCached(ctx);
+    assert.equal(ctx.writes.length, 0);
 });
 
 test('Wiki treats novel and comic words inside film titles as names instead of media types', async t => {
@@ -851,7 +840,7 @@ test('Wiki rejects conflicting media types between the description and introduct
         : Response.json({ query: { search: [{ title: 'Shared Work' }] } }));
     const response = await worker.fetch(request('/api/wiki/zh?q=Shared%20Work&type=movie&year=2024'), {}, ctx);
     assert.equal(response.status, 404);
-    await assertOnlyWikiMissCached(ctx);
+    assert.equal(ctx.writes.length, 0);
 });
 
 test('Wiki summaries cannot override an explicit non-media title suffix with a contradictory description', async t => {
@@ -860,7 +849,7 @@ test('Wiki summaries cannot override an explicit non-media title suffix with a c
         : Response.json({ query: { search: [{ title: 'Shared Work' }] } }));
     const response = await worker.fetch(request('/api/wiki/zh?q=Shared%20Work&type=movie&year=2024'), {}, ctx);
     assert.equal(response.status, 404);
-    await assertOnlyWikiMissCached(ctx);
+    assert.equal(ctx.writes.length, 0);
 });
 
 test('Wiki distinguishes release-year evidence from numbers in titles and adapted source years', async t => {
@@ -1033,16 +1022,15 @@ test('Wiki summaries reject a different remake year stated only in the introduct
             summary = { title, description, extract: `《${title}》是一部2005年上映的电影。` };
             const response = await worker.fetch(request(`/api/wiki/zh?q=${encodeURIComponent(title)}&type=movie&year=2024`), {}, ctx);
             assert.equal(response.status, 404);
-            await assertOnlyWikiMissCached(ctx);
+            assert.equal(ctx.writes.length, 0);
         }
     }
 
     summary = { title: 'Shared Title', description: '电影', extract: 'Shared Title是一部2024年上映的电影。' };
-    const writesBefore = ctx.writes.length;
     const matching = await worker.fetch(request('/api/wiki/zh?q=Shared%20Title&type=movie&year=2024'), {}, ctx);
     assert.equal(matching.status, 200);
     assert.equal((await matching.json()).extract, summary.extract);
-    assert.equal(ctx.writes.length, writesBefore + 1);
+    assert.equal(ctx.writes.length, 1);
 });
 
 test('separate Worker execution contexts never share credentials or request-scoped I/O', async t => {
