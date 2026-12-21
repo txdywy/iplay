@@ -1,25 +1,25 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.98';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.99';
 import {
     calculateRecommendationScore,
     getPreferenceSettings,
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.98';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.98';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.98';
-import { RELEASE_VERSION } from './release.js?v=1.0.98';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.98';
+} from './scorer.js?v=1.0.99';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.99';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.99';
+import { RELEASE_VERSION } from './release.js?v=1.0.99';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.99';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.98';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.98';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.98';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.98';
+} from './match.js?v=1.0.99';
+import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.99';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.99';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.99';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -1526,6 +1526,8 @@ try {
     // Default to every link.
 }
 
+// Most links a 已核验可用 view checks beyond the ones it shows, per render.
+const AVAILABLE_FILTER_CHECK_LIMIT = 24;
 const RESOURCE_LIST_IDS = ['quarkUrlList', 'resourceList', 'zuidouyinResourceList', 'quarkChannelResourceList', 'wpzysResourceList', 'aggregateList'];
 const ORIGINAL_POST_LISTS = ['resourceList', 'zuidouyinResourceList'];
 // The arguments each list was last rendered with, so the filter can redraw it.
@@ -1780,7 +1782,9 @@ function rerenderResourceLists(revealFocusIn = null, starsChanged = false) {
 function setResourceFilter(value) {
     resourceFilter = ['unopened', 'starred', 'available'].includes(value) ? value : 'all';
     try {
-        window.localStorage.setItem(RESOURCE_FILTER_KEY, resourceFilter);
+        // Only 只看未打开 is restored on the next visit; trying 星标 or
+        // 已核验可用 must not erase that saved choice.
+        if (resourceFilter === 'unopened' || resourceFilter === 'all') window.localStorage.setItem(RESOURCE_FILTER_KEY, resourceFilter);
     } catch {
         // The filter still applies to this page view.
     }
@@ -1876,7 +1880,7 @@ function scheduleResourceRanking(container) {
             return;
         }
         const render = linkListRenders.get(container);
-        if (render && ((resourceFilter === 'available' && render.availableCount !== render.safeItems.filter(render.isAvailable).length) || rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index]))) {
+        if (render && ((resourceFilter === 'available' && (render.pendingChecks > 0 || render.availableCount !== render.safeItems.filter(render.isAvailable).length)) || rankedResourceItems(render.sourceItems, render.options).some((item, index) => item !== render.safeItems[index]))) {
             renderLinkCards(container, render.items, render.options, false, false);
         }
     }, RESOURCE_RANK_SETTLE_MS));
@@ -1901,7 +1905,11 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
     const safeItems = rankedResourceItems(sourceItems, options);
 
     setResourceCount(container, safeItems.length);
-    linkListRenders.set(container, { items, options, sourceItems, safeItems, urls: safeItems.map(item => item.url) });
+    linkListRenders.set(container, {
+        items, options, sourceItems, safeItems, urls: safeItems.map(item => item.url),
+        // An empty list is re-ranked too; it has nothing to count.
+        isAvailable: () => false, availableCount: 0
+    });
     if (safeItems.length === 0) {
         delete container.dataset.expanded;
         const li = document.createElement('li');
@@ -1943,12 +1951,37 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
         if (resourceFilter !== 'available') return true;
         return isAvailable(item);
     });
+    // Under 已核验可用 only checked links are shown, so a link that was never
+    // rendered would never be checked. Check the hidden ones too; each result
+    // re-ranks the lists and brings an available link in.
+    let pendingChecks = 0;
+    const hasQuarkShares = resourceFilter === 'available' && safeItems.some(item => quarkShareId(item.url));
+    if (resourceFilter === 'available' && probeSignal) {
+        const checks = quarkChecksBySignal.get(probeSignal)?.checks;
+        const hiddenRows = [];
+        for (const item of safeItems) {
+            const id = quarkShareId(item.url);
+            if (!id || invalidResourceKey(item)) continue;
+            const password = formatQuarkCopyText(item);
+            const check = checks?.get(quarkCheckKey({ id, password }));
+            if (check?.outcome) continue;
+            pendingChecks += 1;
+            if (!check && hiddenRows.length < AVAILABLE_FILTER_CHECK_LIMIT) {
+                hiddenRows.push({ id, password, badge: document.createElement('span') });
+            }
+        }
+        checkQuarkRows(hiddenRows, probeSignal, false);
+    }
+    renderState.pendingChecks = pendingChecks;
     if (shownItems.length === 0) {
         delete container.dataset.expanded;
         const li = document.createElement('li');
         li.className = 'link-filter-empty';
         li.textContent = resourceFilter === 'starred' ? '本栏暂无星标'
-            : resourceFilter === 'available' ? '暂无已核验可用链接，切换到全部可查看更多' : `本栏 ${safeItems.length} 条链接都已打开过`;
+            : resourceFilter !== 'available' ? `本栏 ${safeItems.length} 条链接都已打开过`
+                : !hasQuarkShares ? '本栏是帖子链接，没有可核验的夸克分享，切换到全部查看'
+                    : pendingChecks ? `暂无已核验可用链接，还有 ${pendingChecks} 条正在核验`
+                        : '暂无已核验可用链接，切换到全部可查看更多';
         container.appendChild(li);
         if (focused) {
             li.tabIndex = -1;
@@ -2545,7 +2578,7 @@ function renderScoreList(list, reasons, fallback) {
 
 function renderScore(data, sourceLabel) {
     lastScoreRender = [data, sourceLabel];
-    const { score, details, report, adjustments } = calculateRecommendationScore(data);
+    const { score, details, report, adjustments, capped, deduction } = calculateRecommendationScore(data);
     const settings = getPreferenceSettings();
     const preference = settings.some(item => item.score !== item.defaultScore) ? '自定义偏好' : '默认偏好';
     const matches = settings.filter(item => item.score && data.genres.includes(item.genre));
@@ -2570,8 +2603,10 @@ function renderScore(data, sourceLabel) {
         return span;
     }));
 
-    const note = adjustments.join('') || (details.base + details.heat + details.preference !== score
-        ? '总分按未取整的分项计算。' : '');
+    // The cap scales the whole sum; otherwise say so whenever the shown
+    // parts minus the deduction do not add up to the shown total.
+    const rounded = !capped && details.base + details.heat + details.preference - deduction !== score;
+    const note = adjustments.join('') + (rounded ? '总分按未取整的分项计算。' : '');
     if (note) {
         const explanation = document.createElement('span');
         explanation.className = 'score-note';
@@ -3890,6 +3925,16 @@ function renderRecentWorks(work) {
         const params = new window.URLSearchParams({ id, type: mediaType, title });
         if (season) params.set('season', season);
         link.href = '?' + params;
+        // Open in place like a favorite; keep the address for a new tab.
+        link.addEventListener('click', event => {
+            if (event.defaultPrevented || event.button !== 0
+                || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            const url = new URL(link.href, window.location.href);
+            const method = url.search === window.location.search ? 'replaceState' : 'pushState';
+            setAppHistoryState(method, { kind: 'detail', id, mediaType, season: season || null, title }, getAppHistoryUrl(url));
+            void restoreUrlState();
+        });
         const name = document.createElement('span');
         name.textContent = title;
         const type = document.createElement('span');
@@ -3907,8 +3952,11 @@ document.getElementById('clearRecentWorks').addEventListener('click', () => {
         showToast('无法清除记录，请检查浏览器存储权限');
         return;
     }
+    const hadFocus = document.activeElement?.id === 'clearRecentWorks';
     renderRecentWorks();
-    els.input.focus();
+    // The button is gone; move focus only if it had it, so a tap on a phone
+    // does not open the keyboard.
+    if (hadFocus) els.input.focus();
     setSearchStatus('已清除最近查看记录');
 });
 
@@ -4185,6 +4233,12 @@ function showQuickSearches() {
 }
 
 els.input.addEventListener('focus', showQuickSearches);
+// Safari and Firefox on macOS do not focus a clicked button, so pressing a chip
+// blurs the input and, on narrow layouts, hides the chips before the click
+// lands. Keep focus in the input while a chip is pressed.
+els.quickSearches?.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.target.closest?.('button') && document.activeElement === els.input) event.preventDefault();
+});
 els.input.addEventListener('input', showQuickSearches);
 els.input.addEventListener('input', () => { searchInputEditedSinceSubmit = true; });
 els.input.addEventListener('click', showQuickSearches);

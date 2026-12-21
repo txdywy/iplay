@@ -2231,6 +2231,21 @@ async function runPosterFallbackDetailRaceFlow() {
     assert.equal(await evaluate("document.querySelector('#showCover').getAttribute('src')"), fallbackPoster, 'detail repaint must keep an already-verified fallback for the failed primary image');
 }
 
+// 已核验可用 shows only checked links, so it must check the links it hides.
+async function runAvailableFilterChecksHiddenLinksFlow() {
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
+    await evaluate("window.__smoke.resourceMode = 'large'");
+    await search('Test Movie');
+    await assertSearchReady('Test Movie');
+    await waitFor("document.querySelectorAll('#quarkUrlList .link-tag-available').length === 6");
+    await evaluate("document.querySelector('[data-resource-filter=\"available\"]').click()");
+    await waitFor("document.querySelector('#quarkUrlList')?.lastElementChild?.textContent.includes('剩余 94 条')", 15000);
+    assert.match(await evaluate("document.querySelector('#resourceList').textContent"), /帖子链接/);
+    assert.notEqual(await evaluate("localStorage.getItem('iplay_resource_filter')"), 'available', '已核验可用 is not saved for the next visit');
+    await evaluate("document.querySelector('[data-resource-filter=\"all\"]').click()");
+}
+
 async function runCompleteResourceVisibilityFlow() {
     await command('Page.navigate', { url: baseUrl });
     await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
@@ -2517,6 +2532,7 @@ try {
     await runSourceColumnsFlow();
     await runTypingDuringSearchFlow();
     await runCompleteResourceVisibilityFlow();
+    await runAvailableFilterChecksHiddenLinksFlow();
     await runUnscannedResourceStatusFlow();
     await runActorResponsivePosterFlow();
     await runDetailRetryRecoveryIdentityFlow();
