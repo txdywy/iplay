@@ -1,6 +1,6 @@
 import { createNonVideoCheck } from '../js/non-video.js';
 import {
-    cacheJson, createDeadline, createHttpError, errorResponse, escapeRegExp, fetchUpstream, forEachWithConcurrency,
+    cacheJson, createDeadline, createHttpError, errorResponse, fetchUpstream, forEachWithConcurrency,
     isDeadlineExpired, isObject, jsonResponse, logErrorMessage, logEvent, readJsonWithLimit,
     releaseUpstreamResponse, remainingDeadlineMs, serveCachedJson, withInFlight
 } from './core.js';
@@ -320,12 +320,31 @@ function contentNamesWork(result, matchesTitle, { year, mediaType }) {
 // its characters appear with a little noise between them, or when the text
 // holds any two adjacent Han characters of it. An index listing a reused or
 // edited share under this work's name fails: 「密室逃生2」 names none of 庆余年.
+// Do the characters appear in order with at most two others between each
+// pair? Tracks the positions each prefix can end at, so a long name against a
+// repetitive title takes linear time; a backtracking regex took seconds.
+const LOOSE_NAME_GAP = 2;
+function hasLooseSequence(chars, text) {
+    let ends = [];
+    for (let index = 0; index < text.length; index += 1) if (text[index] === chars[0]) ends.push(index);
+    for (let next = 1; next < chars.length && ends.length; next += 1) {
+        const reached = new Set();
+        for (const end of ends) {
+            for (let index = end + 1; index <= end + 1 + LOOSE_NAME_GAP && index < text.length; index += 1) {
+                if (text[index] === chars[next]) reached.add(index);
+            }
+        }
+        ends = [...reached];
+    }
+    return ends.length > 0;
+}
+
 export function createLooseNameCheck(names) {
     const letters = name => Array.from(String(name || '').normalize('NFKC').toLowerCase()).filter(char => /[\p{L}\p{N}]/u.test(char));
     const patterns = [];
     const bigrams = new Set();
     for (const chars of names.map(letters).filter(chars => chars.length >= 2)) {
-        patterns.push(new RegExp(chars.map(escapeRegExp).join('[^]{0,2}'), 'u'));
+        patterns.push(chars);
         for (let index = 1; index < chars.length; index += 1) {
             if (/\p{Script=Han}/u.test(chars[index - 1]) && /\p{Script=Han}/u.test(chars[index])) bigrams.add(chars[index - 1] + chars[index]);
         }
@@ -334,7 +353,8 @@ export function createLooseNameCheck(names) {
     if (patterns.length === 0) return () => true;
     return text => {
         const value = String(text || '').normalize('NFKC').toLowerCase();
-        if (patterns.some(pattern => pattern.test(value))) return true;
+        const valueChars = Array.from(value);
+        if (patterns.some(chars => hasLooseSequence(chars, valueChars))) return true;
         for (const bigram of bigrams) if (value.includes(bigram)) return true;
         return false;
     };

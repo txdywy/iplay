@@ -281,6 +281,9 @@ export function calculateRecommendationScore(data = {}) {
     return {
         score: Math.min(100, Math.max(0, Math.round(totalScore))),
         adjustments,
+        // Lets a display tell rounding from the cap and the deduction.
+        capped: hasFatalFlaw,
+        deduction: !hasWiki && (!data.summary || data.summary.length < 10) ? 2 : 0,
         details: {
             base: Math.round(baseScore),
             heat: Math.round(heatScore),
