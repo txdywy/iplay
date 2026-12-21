@@ -1685,6 +1685,8 @@ function runQuarkChecks(rows, signal, allowNewChecks) {
                 if (resourceFilter === 'available') {
                     for (const id of RESOURCE_LIST_IDS) scheduleResourceRanking(els[id]);
                 }
+                // A link hidden by 已核验可用 gets the same one retry a shown row gets.
+                if (row.hidden && check.needsRetry && !check.retried) scheduleQuarkRecheck(verification, row, signal);
                 return;
             }
             paintQuarkBadge(row.badge, outcome);
@@ -1711,9 +1713,10 @@ function scheduleQuarkRecheck(verification, row, signal) {
         const now = Date.now();
         for (const [badge, entry] of verification.recheck) {
             const expiresAt = verification.checks.get(quarkCheckKey(entry))?.expiresAt ?? 0;
-            if (!badge.isConnected || expiresAt <= now) {
+            const live = badge.isConnected || entry.hidden;
+            if (!live || expiresAt <= now) {
                 verification.recheck.delete(badge);
-                if (badge.isConnected) rows.push(entry);
+                if (live) rows.push(entry);
             } else if (expiresAt !== Infinity) next = Math.min(next, expiresAt);
             else verification.recheck.delete(badge); // A refresh already started it.
         }
@@ -1967,7 +1970,7 @@ function renderLinkCards(container, items, options, revealFocus = false, allowNe
             if (check?.outcome) continue;
             pendingChecks += 1;
             if (!check && hiddenRows.length < AVAILABLE_FILTER_CHECK_LIMIT) {
-                hiddenRows.push({ id, password, badge: document.createElement('span') });
+                hiddenRows.push({ id, password, badge: document.createElement('span'), hidden: true });
             }
         }
         checkQuarkRows(hiddenRows, probeSignal, false);

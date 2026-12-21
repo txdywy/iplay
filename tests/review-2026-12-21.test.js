@@ -46,6 +46,9 @@ test('the score reports its cap and deduction so the panel can explain rounding'
 test('recent views open in place and 已核验可用 checks the links it hides', () => {
     assert.match(main, /link\.addEventListener\('click', event => \{[\s\S]{0,400}setAppHistoryState\(method, \{ kind: 'detail', id, mediaType, season: season \|\| null, title \}/);
     assert.match(main, /AVAILABLE_FILTER_CHECK_LIMIT/);
+    // An inconclusive check of a hidden link is retried once, like a shown row.
+    assert.match(main, /if \(row\.hidden && check\.needsRetry && !check\.retried\) scheduleQuarkRecheck/);
+    assert.match(main, /const live = badge\.isConnected \|\| entry\.hidden;/);
     assert.match(main, /if \(resourceFilter === 'unopened' \|\| resourceFilter === 'all'\) window\.localStorage\.setItem\(RESOURCE_FILTER_KEY/);
     assert.match(main, /isAvailable: \(\) => false, availableCount: 0/);
 });
