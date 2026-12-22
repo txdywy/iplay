@@ -2997,6 +2997,7 @@ const AGGREGATE_HIDDEN_LABELS = [
     ['提取码不符', ['passcode_mismatch']],
     ['非影视内容', ['not_video']],
     ['不是本作品', ['other_work']],
+    ['年份无法确认', ['year_unconfirmed']],
     ['空分享', ['empty']]
 ];
 let aggregateState = null;
