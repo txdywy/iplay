@@ -1490,6 +1490,13 @@ function hasUnmatchedForeignTitle(entries, ranked) {
             && (scores.get(`${getTmdbMediaType(item)}:${item.id}`) || 0) < SEARCH_ACCEPT_SCORE);
 }
 
+const OBSCURE_VOTES = 200;
+
+function hasOnlyObscureNamesakes(ranked) {
+    const matches = ranked.filter(({ match }) => match.score >= SEARCH_ACCEPT_SCORE);
+    return matches.length > 1 && matches.every(({ item }) => toFiniteMetric(item.vote_count, 0) < OBSCURE_VOTES);
+}
+
 const ALTERNATIVE_TITLE_LOOKUPS = 3;
 
 async function verifyAlternativeTitles(entries, ranked, intent, env, ctx, deadline) {
@@ -1680,8 +1687,11 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
         // title the visitor typed. For a Chinese query the useful other title
         // is the Traditional or Taiwanese one (進擊的巨人, 寄生上流).
         const otherLanguage = intent.hasCjk ? "zh-TW" : "en-US";
-        const missesForeignTitle = !intent.hasCjk && hasUnmatchedForeignTitle(entries, ranked);
-        if ((ranked.length === 0 || missesForeignTitle) && !stopFallback && !stopForActor()) {
+        // It can also be missing from the zh-CN page altogether, which then
+        // holds nothing but little-known namesakes.
+        const needsOtherLanguage = !intent.hasCjk
+            && (hasUnmatchedForeignTitle(entries, ranked) || hasOnlyObscureNamesakes(ranked));
+        if ((ranked.length === 0 || needsOtherLanguage) && !stopFallback && !stopForActor()) {
             ranked = await runSearch("/search/multi", intent.originalQuery, otherLanguage);
         }
 
@@ -1696,8 +1706,16 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             alternativesChecked = verified.lookups > 0;
             if (verified.failed) degraded = true;
             if (verified.entries.length === 0) return;
+            const votes = ({ item }) => toFiniteMetric(item.vote_count, 0);
+            const verifiedIds = new Set(verified.entries.map(({ item }) => item.id));
+            const verifiedVotes = Math.max(...verified.entries.map(votes));
+            const better = entries.slice(0, 8).some(entry => !verifiedIds.has(entry.item.id) && votes(entry) > verifiedVotes * 2);
             entries.push(...verified.entries);
             ranked = rankTmdbCandidates(entries, intent, scoreText);
+            // TMDB lists a work's main Taiwanese title as a translation, not as
+            // an alternative one: 進擊的巨人 is an alias of the live-action film
+            // only. A better-known work left unmatched may simply bear the name.
+            if (better && intent.hasCjk) ranked = await runSearch("/search/multi", intent.originalQuery, otherLanguage);
         };
         await matchAlternativeTitles();
 

@@ -1,25 +1,25 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.1.0';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.1.1';
 import {
     calculateRecommendationScore,
     getPreferenceSettings,
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.1.0';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.1.0';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.1.0';
-import { RELEASE_VERSION } from './release.js?v=1.1.0';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.1.0';
+} from './scorer.js?v=1.1.1';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.1.1';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.1.1';
+import { RELEASE_VERSION } from './release.js?v=1.1.1';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.1.1';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.1.0';
-import { formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from './seasons.js?v=1.1.0';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.1.0';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.1.0';
+} from './match.js?v=1.1.1';
+import { formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from './seasons.js?v=1.1.1';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.1.1';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.1.1';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
