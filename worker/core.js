@@ -111,7 +111,8 @@ export function errorResponse(error, fallbackStatus = 502) {
     const publicMessage = error && typeof error === "object" ? publicHttpErrors.get(error) : null;
     return jsonResponse({ error: publicMessage || (status === 504
         ? "Upstream request timed out"
-        : status === 500 ? "Internal Server Error" : "Upstream service unavailable") },
+        : status === 500 ? "Internal Server Error" : "Upstream service unavailable"),
+    ...(typeof error?.publicCode === "string" ? { code: error.publicCode } : {}) },
     status, status === 429 || status === 503 ? { "Retry-After": "60" } : {});
 }
 

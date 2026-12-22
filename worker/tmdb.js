@@ -326,6 +326,54 @@ export async function fetchTmdbJson(path, params, env, ctx, options = {}) {
     return withInFlight(ctx, inFlightKey, () => fetchTmdbJsonUncoalesced(path, params, env, ctx, options));
 }
 
+// TMDB counts requests per client address, and a Worker shares its outgoing
+// addresses with every other Worker in the same data centre: a 429 (or a brief
+// 5xx) usually says nothing about this site's own traffic and is gone a moment
+// later. Ask again after a short pause before the visitor sees a failure.
+const TMDB_RETRY_DELAYS_MS = [300, 900];
+const TMDB_RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+const TMDB_RETRY_MIN_REMAINING_MS = 1500;
+
+function tmdbRetryDelayMs(response, attempt) {
+    const planned = TMDB_RETRY_DELAYS_MS[attempt];
+    const requested = Number(response?.headers.get("retry-after"));
+    // Jitter keeps parallel lookups from returning in step.
+    return Math.max(planned, Number.isFinite(requested) ? requested * 1000 : 0) + Math.random() * 100;
+}
+
+async function fetchTmdbWithRetry(url, headers, { deadline, retries = TMDB_RETRY_DELAYS_MS.length } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+        let response = null;
+        let failure = null;
+        try {
+            response = await fetchUpstream(
+                url,
+                // This compatibility target forwards Authorization when following
+                // cross-origin redirects. TMDB API responses must come from this
+                // exact endpoint, never a destination chosen by a Location header.
+                { headers, redirect: "manual" },
+                remainingDeadlineMs(deadline, UPSTREAM_TIMEOUT_MS)
+            );
+        } catch (error) {
+            // A timeout carries a status and has used up the time for another try.
+            if (error?.status) throw error;
+            failure = error;
+        }
+        const retryable = failure !== null || TMDB_RETRY_STATUSES.has(response.status);
+        if (!retryable || attempt >= retries) {
+            if (failure) throw failure;
+            return response;
+        }
+        const delay = tmdbRetryDelayMs(response, attempt);
+        if (remainingDeadlineMs(deadline, UPSTREAM_TIMEOUT_MS) < delay + TMDB_RETRY_MIN_REMAINING_MS) {
+            if (failure) throw failure;
+            return response;
+        }
+        if (response) await releaseUpstreamResponse(response);
+        await new Promise(resolve => { setTimeout(resolve, delay); });
+    }
+}
+
 async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
     const auth = getTmdbAuth(env);
     if (!auth) {
@@ -358,14 +406,7 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
         if (isDeadlineExpired(options.deadline)) {
             throw createHttpError("Upstream request timed out", 504);
         }
-        response = await fetchUpstream(
-            url.toString(),
-            // This compatibility target forwards Authorization when following
-            // cross-origin redirects. TMDB API responses must come from this
-            // exact endpoint, never a destination chosen by a Location header.
-            { headers, redirect: "manual" },
-            remainingDeadlineMs(options.deadline, UPSTREAM_TIMEOUT_MS)
-        );
+        response = await fetchTmdbWithRetry(url.toString(), headers, options);
     }
 
     // Gate on HTTP status before parsing: gateways commonly return HTML or an
@@ -377,8 +418,11 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
             await deleteCachedResponse(cacheKey);
             return fetchTmdbJsonUncoalesced(path, params, env, ctx, { ...options, refreshCache: true });
         }
-        throw createHttpError(`TMDB HTTP ${response.status}`, response.status,
+        const error = createHttpError(`TMDB HTTP ${response.status}`, response.status,
             response.status === 404 ? "TMDB resource not found" : "TMDB unavailable");
+        // Lets the page say "TMDB is limiting requests" instead of "outage".
+        if (response.status === 429) error.publicCode = "tmdb_rate_limited";
+        throw error;
     }
 
     let data;
