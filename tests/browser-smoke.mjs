@@ -563,7 +563,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
                 if (mode === 'held') await new Promise(resolve => { window.__smoke.releaseAggregate = resolve; });
                 if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
-                    || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
+                    || (mode === 'stale-error' && aggregateCalls.length === 3)) return json({ error: 'Aggregate search unavailable' }, 502);
                 if (mode === 'pending') return json({ enabled: true, results: [], meta: { found: 8, matched: 3, unchecked: 3 } });
                 if (mode === 'thin') return json({ enabled: true, results: [], meta: { provider: 'pansou', found: 1, matched: 0, verified: 0, unknown: 0, unchecked: 0, hidden: {}, hiddenCount: 0 } });
                 if (mode === 'verified-duplicate') return json({
@@ -590,7 +590,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         ...(mode === 'failed-source' ? { providers: {
                             pansou: { status: 'ok' }, pansousuo: { status: aggregateCalls.length === 1 ? 'failed' : 'ok' }
                         } } : {}),
-                        unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length === 1 ? 5 : 0,
+                        unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length <= 2 ? 5 : 0,
                         hidden: { invalid: 3, cancelled: 1, restricted: 1 }, hiddenCount: 5
                     }
                 });
@@ -1628,6 +1628,10 @@ async function runAggregateModuleFlow() {
     await waitFor("document.querySelector('#aggregateList').textContent.includes('提取码：new1')");
     await open('unchecked', 'Test Movie');
     await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 3");
+    // What one call could not check is continued once without being asked.
+    await waitFor('window.__smoke.aggregateCalls.length === 2');
+    assert.match((await evaluate('window.__smoke.aggregateCalls'))[1], /resume=1/);
+    await nextFrames();
     assert.equal(await evaluate("!document.getElementById('aggregatePanel').hidden"), true);
     assert.equal(await evaluate("document.getElementById('aggregateCount').textContent"), '3');
     assert.equal(await evaluate("[...document.querySelectorAll('#aggregateList .link-index')].map(node => node.textContent).join()"), '01,02,03');
@@ -1670,8 +1674,8 @@ async function runAggregateModuleFlow() {
 
     assert.equal(await evaluate("document.querySelector('#aggregateActions button').textContent"), '继续核验（5 条）');
     await evaluate("document.querySelector('#aggregateActions button').click()");
-    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button') === null");
-    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('resume=1'));
+    await waitFor("window.__smoke.aggregateCalls.length === 3 && document.querySelector('#aggregateActions button') === null");
+    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[2].includes('resume=1'));
     assert.equal(await evaluate("document.getElementById('aggregateSummary').textContent.includes('待核验')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
 
@@ -1689,12 +1693,12 @@ async function runAggregateModuleFlow() {
     assert.equal(await evaluate("document.querySelector('#aggregateList').textContent.includes('都无法访问')"), false);
 
     await open('stale-error', 'Test Movie');
-    await waitFor("document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");
+    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");
     await evaluate("document.querySelector('#aggregateActions button').click()");
     await waitFor("document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败，显示上次结果')");
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
     await evaluate("document.querySelector('#aggregateActions button').click()");
-    await waitFor("window.__smoke.aggregateCalls.length === 3 && !document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败')");
+    await waitFor("window.__smoke.aggregateCalls.length === 4 && !document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败')");
 
     await open('error-then-ok', 'Fresh Movie');
     await waitFor("document.querySelector('#aggregateList')?.textContent.includes('聚合搜索暂时不可用')");

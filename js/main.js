@@ -3286,7 +3286,7 @@ function renderAggregateError(retry) {
     });
 }
 
-async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false, resume = false } = {}) {
+async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false, resume = false, auto = false } = {}) {
     if (!els.aggregatePanel || !isActiveSearch(searchId, loadId)) return;
     const query = candidate.title || candidate.originalTitle;
     const queryKey = resourceQueryKey(candidate);
@@ -3318,14 +3318,16 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
         renderAggregate(retry);
         updateResourceToolbar();
         // One call cannot check every candidate; finish the rest unasked, once.
-        if (!refresh && !resume && Number(data.meta?.unchecked) > 0) void retry({ resume: true });
+        if (!refresh && !resume && Number(data.meta?.unchecked) > 0) void retry({ resume: true, auto: true });
     } catch (error) {
         if (error?.name === 'AbortError' || !isNewest()) return;
         // A failed request must not stop the next scan retry from asking again.
         if (aggregateState) aggregateState.pendingSignal = null;
         console.debug('Aggregate search skipped:', error);
-        // Keep an earlier result if a refresh fails.
+        // Keep an earlier result if a refresh fails. A follow-up nobody asked
+        // for has nothing to report: its button is still there.
         if (aggregateState?.data) {
+            if (auto) return;
             aggregateState.error = true;
             renderAggregate(retry);
         } else renderAggregateError(retry);
