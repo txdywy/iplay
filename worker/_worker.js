@@ -29,6 +29,7 @@ import {
     handleResourceSearch
 } from './resources.js';
 import {
+    TMDB_DETAIL_APPEND,
     fetchTmdbJson,
     handleTmdbDetail,
     handleTmdbPersonSearch,
@@ -334,6 +335,6 @@ async function refreshTitleData(title, env, ctx) {
     // A failed detail refresh fails the title, as a failed search does.
     await fetchTmdbJson(`/${best.media_type}/${best.id}`, {
         language: "zh-CN",
-        append_to_response: "external_ids,credits"
+        append_to_response: TMDB_DETAIL_APPEND
     }, env, ctx, SCHEDULED_FETCH_OPTIONS);
 }

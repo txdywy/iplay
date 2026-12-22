@@ -42,6 +42,7 @@ import {
     DOUBAN_SEARCH_HEADERS
 } from './douban.js';
 import {
+    TMDB_DETAIL_APPEND,
     fetchTmdbJson,
     getTmdbAuth,
     validatePersonMediaType
@@ -1259,7 +1260,7 @@ export async function getResourceTitleAliases(query, identity, env, ctx) {
     const path = `/${identity.mediaType}/${identity.id}`;
     const [detail, alternatives] = await Promise.allSettled([
         // Same request as the detail page, so it is normally a cache hit.
-        fetchTmdbJson(path, { language: "zh-CN", append_to_response: "external_ids,credits" }, env, ctx, { deadline, retries: 1, backup: false }),
+        fetchTmdbJson(path, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND }, env, ctx, { deadline, retries: 1, backup: false }),
         fetchTmdbJson(`${path}/alternative_titles`, {}, env, ctx, { deadline, retries: 1, backup: false })
     ]);
     const names = [];

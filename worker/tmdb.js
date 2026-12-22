@@ -46,6 +46,10 @@ const TMDB_POSTER_SIZE = "w500";
 // keeps only these (see slimTmdbPayload), so the two cannot drift apart.
 const TMDB_DETAIL_CAST_LIMIT = 8;
 
+// Every detail lookup asks for the same parts, so the page, the synopsis, the
+// posters, the resource aliases and the scheduled refresh share one cached answer.
+export const TMDB_DETAIL_APPEND = "external_ids,credits,recommendations";
+
 const TMDB_WRITER_JOBS = new Set(["Writer", "Screenplay", "Story"]);
 
 const TMDB_CREDIT_JOBS = new Set(["Director", ...TMDB_WRITER_JOBS]);
@@ -189,6 +193,49 @@ function toNonNegativeInteger(value) {
     return Number.isSafeInteger(numericValue) && numericValue >= 0 ? numericValue : null;
 }
 
+// TMDB's fixed genre ids with its zh-CN names. Lists answer with ids only.
+const TMDB_GENRE_NAMES = new Map(Object.entries({
+    28: "动作", 12: "冒险", 16: "动画", 35: "喜剧", 80: "犯罪", 99: "纪录", 18: "剧情", 10751: "家庭",
+    14: "奇幻", 36: "历史", 27: "恐怖", 10402: "音乐", 9648: "悬疑", 10749: "爱情", 878: "科幻",
+    10770: "电视电影", 53: "惊悚", 10752: "战争", 37: "西部", 10759: "动作冒险", 10762: "儿童",
+    10763: "新闻", 10764: "真人秀", 10765: "Sci-Fi & Fantasy", 10766: "肥皂剧", 10767: "脱口秀",
+    10768: "War & Politics"
+}).map(([id, name]) => [Number(id), name]));
+const TMDB_RECOMMENDATION_LIMIT = 12;
+
+// Works TMDB suggests to people who liked this one. Only entries a card can
+// show: a poster, a title and enough ratings to rank by.
+function normalizeTmdbRecommendations(data, type) {
+    if (!Array.isArray(data.recommendations?.results)) return [];
+    const seen = new Set([`${type}:${data.id}`]);
+    const works = [];
+    for (const item of data.recommendations.results.filter(isObject)) {
+        const mediaType = item.media_type === "movie" || item.media_type === "tv" ? item.media_type : type;
+        const id = toSafeTmdbId(item.id);
+        const title = getTmdbTitle(item, mediaType);
+        const poster = tmdbImage(item.poster_path, "w342");
+        const key = `${mediaType}:${id}`;
+        if (!id || !title || !poster || item.adult === true || seen.has(key)
+            || !(toFiniteMetric(item.vote_count, 0) >= 5)) continue;
+        seen.add(key);
+        works.push({
+            id,
+            mediaType,
+            title,
+            originalTitle: getTmdbOriginalTitle(item, mediaType),
+            year: getTmdbYear(item, mediaType),
+            poster,
+            summary: typeof item.overview === "string" ? item.overview.slice(0, 160) : "",
+            genres: Array.isArray(item.genre_ids) ? item.genre_ids.map(genre => TMDB_GENRE_NAMES.get(genre)).filter(Boolean) : [],
+            originalLanguage: typeof item.original_language === "string" ? item.original_language : null,
+            tmdbRating: toFiniteMetric(item.vote_average),
+            tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(item.vote_count, 0)))
+        });
+        if (works.length === TMDB_RECOMMENDATION_LIMIT) break;
+    }
+    return works;
+}
+
 function normalizeTmdbSeasons(data, type) {
     if (type !== "tv" || !Array.isArray(data.seasons)) return [];
 
@@ -268,7 +315,8 @@ export function normalizeTmdbDetail(data, type) {
         tmdbRating: toFiniteMetric(data.vote_average),
         tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(data.vote_count, 0))),
         imdbId: typeof data.external_ids?.imdb_id === "string" ? data.external_ids.imdb_id : null,
-        popularity: Math.max(0, toFiniteMetric(data.popularity, 0))
+        popularity: Math.max(0, toFiniteMetric(data.popularity, 0)),
+        recommendations: normalizeTmdbRecommendations(data, type)
     };
 }
 
@@ -298,8 +346,19 @@ function isValidTmdbPayload(path, data, params = {}) {
 function slimTmdbPayload(path, data) {
     if (/^\/(?:movie|tv)\/\d+$/.test(path)) {
         if (!isObject(data.credits) || !Array.isArray(data.credits.cast) || !Array.isArray(data.credits.crew)) return data;
+        const recommendations = Array.isArray(data.recommendations?.results) ? data.recommendations.results : [];
         return {
             ...data,
+            recommendations: {
+                results: recommendations.filter(isObject).slice(0, TMDB_RECOMMENDATION_LIMIT + 8).map(item => ({
+                    id: item.id, media_type: item.media_type, adult: item.adult, title: item.title, name: item.name,
+                    original_title: item.original_title, original_name: item.original_name,
+                    release_date: item.release_date, first_air_date: item.first_air_date, poster_path: item.poster_path,
+                    overview: typeof item.overview === "string" ? item.overview.slice(0, 160) : "",
+                    genre_ids: item.genre_ids, original_language: item.original_language,
+                    vote_average: item.vote_average, vote_count: item.vote_count
+                }))
+            },
             credits: {
                 cast: data.credits.cast.filter(isObject).slice(0, TMDB_DETAIL_CAST_LIMIT),
                 crew: data.credits.crew.filter(person => isObject(person) && TMDB_CREDIT_JOBS.has(person.job))
@@ -1401,7 +1460,7 @@ function findSeasonSearchAlias(intent) {
 }
 
 async function resolveSeasonSearchAlias({ alias, includeMovie }, env, ctx, deadline) {
-    const detailParams = { language: "zh-CN", append_to_response: "external_ids,credits" };
+    const detailParams = { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND };
     const getTitle = type => fetchTmdbJson(
         `/${type}/${type === "tv" ? alias.id : alias.sameNameMovie.id}`,
         detailParams, env, ctx, { deadline }
@@ -1790,7 +1849,7 @@ async function fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx, { refreshCa
         try {
             const data = await fetchTmdbJson(`/${candidateType}/${id}`, {
                 language: "zh-CN",
-                append_to_response: "external_ids,credits"
+                append_to_response: TMDB_DETAIL_APPEND
             }, env, ctx, { deadline, refreshCache });
             return normalizeTmdbDetail(data, candidateType);
         } catch (e) {

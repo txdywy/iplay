@@ -26,6 +26,7 @@ import {
     validateRequiredText
 } from './core.js';
 import {
+    TMDB_DETAIL_APPEND,
     fetchTmdbJson,
     getTmdbAuth,
     scoreSearchText,
@@ -225,7 +226,7 @@ const WIKI_IDENTITY_TIMEOUT_MS = 3000;
 async function getWikiAdjacentYear(id, mediaType, year, env, ctx) {
     if (!id || mediaType !== "tv" || !year || !getTmdbAuth(env)) return null;
     try {
-        const data = await fetchTmdbJson(`/tv/${id}`, { language: "zh-CN", append_to_response: "external_ids,credits" },
+        const data = await fetchTmdbJson(`/tv/${id}`, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND },
             env, ctx, { deadline: createDeadline(WIKI_IDENTITY_TIMEOUT_MS) });
         const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(data?.first_air_date || "");
         if (!match || match[1] !== year) return null;
