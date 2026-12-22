@@ -36,6 +36,15 @@ const SEASON_BETWEEN = `(?:(?:第\\s?[\\d一二三四五六七八九十]{1,3}\\s
 const namePattern = name => Array.from(String(name || '').normalize('NFKC').toLowerCase())
     .filter(char => !/[\p{P}\p{S}\s]/u.test(char)).map(escapeRegExp).join(INNER_GAP);
 
+/** The series' own season names, such as 柱训练篇, which posts use like a subtitle. */
+export function readSeasonTitles(detail) {
+    return (Array.isArray(detail?.seasons) ? detail.seasons : []).slice(0, 100)
+        .map(season => (typeof season?.name === 'string' ? compactSearchText(season.name) : ''))
+        .filter(name => name.length >= 2 && !isSameWorkAddition(name));
+}
+
+const isSeasonTitle = (text, seasons) => seasons.some(season => season.includes(text) || text.includes(season));
+
 /**
  * What the other works found under this name add to it, e.g. 鱿鱼游戏 →
  * ["真人挑战赛", "挑战赛", "thechallenge", …]. `detail` is the TMDB detail of the
@@ -44,13 +53,12 @@ const namePattern = name => Array.from(String(name || '').normalize('NFKC').toLo
 export function collectRelatedAdditions(names, detail, results, mediaType) {
     const own = [...new Set(names.map(compactSearchText).filter(name => name.length >= 2))]
         .sort((left, right) => right.length - left.length);
-    const seasons = (Array.isArray(detail?.seasons) ? detail.seasons : [])
-        .map(season => compactSearchText(season?.name)).filter(name => name.length >= 2);
+    const seasons = readSeasonTitles(detail);
     const additions = new Set();
     const add = addition => {
         if (addition.length < 2 || additions.size >= MAX_RELATED_TITLES || isSameWorkAddition(addition)) return false;
         // "鬼灭之刃：无限列车篇" is a film and also a season of the series.
-        if (seasons.some(season => season.includes(addition) || addition.includes(season))) return false;
+        if (isSeasonTitle(addition, seasons)) return false;
         if (own.some(name => own.some(longer => longer.startsWith(name + addition)))) return false;
         additions.add(addition);
         return true;
@@ -101,11 +109,12 @@ const SUBTITLE = /^[\s》」』】]{0,2}[:：]\s*([^\n(（[【|/]{2,60}?)\s*[(�
 
 /**
  * "名侦探柯南：高速公路的堕天使 (2026)": for a series, a subtitle with a year of
- * its own and no word about seasons or episodes is a film. `after` is the text
- * that follows the name.
+ * its own and no word about seasons or episodes is a film, unless one of its
+ * `seasons` bears that name. `after` is the text that follows the title.
  */
-export function namesDatedFilm(after, text, releaseYear) {
+export function namesDatedFilm(after, text, releaseYear, seasons = []) {
     const match = SUBTITLE.exec(after);
-    return Boolean(match && releaseYear && Math.abs(Number(match[2]) - Number(releaseYear)) > 1
-        && !isSameWorkAddition(compactSearchText(match[1])) && !SERIES_EVIDENCE.test(text));
+    if (!match || !releaseYear || Math.abs(Number(match[2]) - Number(releaseYear)) <= 1) return false;
+    const subtitle = compactSearchText(match[1]);
+    return Boolean(subtitle && !isSameWorkAddition(subtitle) && !isSeasonTitle(subtitle, seasons) && !SERIES_EVIDENCE.test(text));
 }

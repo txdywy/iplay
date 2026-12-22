@@ -49,7 +49,7 @@ import {
     readTmdbAlternativeTitles,
     validatePersonMediaType
 } from './tmdb.js';
-import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm } from './related-titles.js';
+import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, readSeasonTitles } from './related-titles.js';
 
 const RESOURCE_TIMEOUT_MS = 5000;
 
@@ -467,7 +467,7 @@ const MOVIE_NUMBER_SUFFIX_PATTERN = /^[\s:：.·・_《》「」『』(（)）[\
 
 // `related` holds what spin-offs and films add to this work's name (see
 // related-titles.js): a post that names one of them first is about that one.
-export function createResourceTitleMatcher(names, mediaType = null, { related = [], releaseYear = "" } = {}) {
+export function createResourceTitleMatcher(names, mediaType = null, { related = [], seasons = [], releaseYear = "" } = {}) {
     const allNames = Array.isArray(names) ? names : [names];
     // Only next to a Chinese name, which such a post would normally carry too.
     const hasHanName = allNames.some(name => /\p{Script=Han}/u.test(String(name || "")));
@@ -496,7 +496,7 @@ export function createResourceTitleMatcher(names, mediaType = null, { related = 
                 || RESOURCE_TITLE_PREFIX_PATTERN.test(before);
             if (!leftOk) continue;
             if (mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after)) continue;
-            if (mediaType === "tv" && namesDatedFilm(after, text, releaseYear)) {
+            if (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons)) {
                 related = true;
                 continue;
             }
@@ -1270,7 +1270,7 @@ const RESOURCE_MAX_ALIASES = 8;
 // name. Both come from TMDB for the selected identity; the lookups are cached
 // and bounded so they never delay the provider searches.
 export async function getResourceTitleContext(query, identity, env, ctx) {
-    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return { aliases: [], related: [] };
+    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return { aliases: [], related: [], seasons: [] };
     const options = { deadline: createDeadline(RESOURCE_ALIAS_TIMEOUT_MS), retries: 1, backup: false };
     const [detailResult, searchResult] = await Promise.allSettled([
         // The same requests as the detail page and the search before it, so
@@ -1297,7 +1297,7 @@ export async function getResourceTitleContext(query, identity, env, ctx) {
     // Without the work's own names, one of them could pass for a spin-off's.
     const related = detail ? collectRelatedAdditions([query, ...names.filter(name => typeof name === "string")], detail,
         searchResult.status === "fulfilled" ? searchResult.value.results : [], identity.mediaType) : [];
-    return { aliases, related };
+    return { aliases, related, seasons: readSeasonTitles(detail) };
 }
 
 async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, cacheOnly = false, wpzySession, identity = {}, env = {}, sessionState, generation, deadline = createDeadline(RESOURCE_TOTAL_TIMEOUT_MS) } = {}) {
@@ -1340,8 +1340,8 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         // Search by title only; each provider verifies the year in its titles
         // and accepts the work's aliases once it has its own response.
         const titleMatcher = getResourceTitleContext(query, identity, env, ctx)
-            .catch(() => ({ aliases: [], related: [] }))
-            .then(({ aliases, related }) => createResourceWorkMatcher([query, ...aliases], identity.mediaType, { related, releaseYear: identity.year }));
+            .catch(() => ({ aliases: [], related: [], seasons: [] }))
+            .then(({ aliases, related, seasons }) => createResourceWorkMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year }));
         // WPZY's search can take its whole timeout. Its pending request, and the
         // session work after a login failure, hold one of the detail slots so
         // early detail requests never exceed the connection limit.

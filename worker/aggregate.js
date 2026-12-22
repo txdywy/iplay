@@ -545,8 +545,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 };
                 // The alias lookup is bounded and cached; it must not delay the search.
                 // A resume already carries them; looking them up again only spends subrequests.
-                const titlesTask = previous?.aliases ? Promise.resolve({ aliases: previous.aliases, related: previous.related || [] })
-                    : getResourceTitleContext(query, identity, env, ctx).catch(() => ({ aliases: [], related: [] }));
+                const titlesTask = previous?.aliases ? Promise.resolve({ aliases: previous.aliases, related: previous.related || [], seasons: previous.seasons || [] })
+                    : getResourceTitleContext(query, identity, env, ctx).catch(() => ({ aliases: [], related: [], seasons: [] }));
                 const askIndex = async ([name, index]) => {
                     // An index counts as down after two different searches failed
                     // within the window, so one hard query cannot block everyone.
@@ -601,8 +601,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 }
                 const providers = { ...previous?.providers, ...Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }])) };
                 const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
-                const { aliases, related } = await titlesTask;
-                const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, releaseYear: identity.year });
+                const { aliases, related, seasons } = await titlesTask;
+                const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year });
                 const added = selectCandidates(items, matchesTitle, identity, createNonVideoCheck([query, ...aliases]));
                 const byId = new Map((previous?.candidates || []).map(item => [item.id, item]));
                 const priorChecks = new Map(previous?.checked || []);
@@ -622,11 +622,11 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                     }
                 }
                 const found = Object.values(providers).reduce((sum, provider) => sum + provider.found, 0);
-                state = { candidates: [...byId.values()], providers, found, aliases, related,
+                state = { candidates: [...byId.values()], providers, found, aliases, related, seasons,
                     createdAt: previous?.createdAt || Date.now(), checked: [...priorChecks] };
             }
-            const { candidates, providers, found, aliases, related } = state;
-            const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, releaseYear: identity.year });
+            const { candidates, providers, found, aliases, related, seasons } = state;
+            const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year });
             const budget = { remaining: Math.max(0, shareBudget) };
             const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, budget);
             const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]), createLooseNameCheck([query, ...aliases]));

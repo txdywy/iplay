@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectRelatedAdditions } from '../worker/related-titles.js';
+import { collectRelatedAdditions, readSeasonTitles } from '../worker/related-titles.js';
 import { createResourceTitleMatcher, createResourceWorkMatcher } from '../worker/resources.js';
 
 const tv = (id, name, original_name = name) => ({ id, media_type: 'tv', name, original_name });
@@ -29,7 +29,7 @@ const CONAN = {
     results: [tv(30983, '名侦探柯南', '名探偵コナン'), movie(5, '名侦探柯南：黑铁的鱼影', '名探偵コナン 黒鉄の魚影'), movie(6, '名侦探柯南 剧场版')]
 };
 const matcher = ({ names, year, detail, results }, mediaType = 'tv') => createResourceTitleMatcher(names, mediaType, {
-    related: collectRelatedAdditions(names, detail, results, mediaType), releaseYear: year
+    related: collectRelatedAdditions(names, detail, results, mediaType), seasons: readSeasonTitles(detail), releaseYear: year
 });
 const check = (matches, expected) => {
     for (const [title, value] of expected) assert.equal(matches(title), value, title);
@@ -86,6 +86,9 @@ test('seasons, editions and the work\'s own longer names never count as another 
         movie(5, '鬼灭之刃：无限城篇'), tv(85937, '鬼灭之刃：柱训练篇')
     ], 'tv');
     assert.deepEqual(additions, ['无限城篇', '真人秀', '真人版', '真人电影', '真人剧']);
+    check(matcher({ names, year: '2019', detail, results: [] }), [
+        ['鬼灭之刃：柱训练篇 (2024) 1080P', true], ['鬼灭之刃：无限城 (2025)', false]
+    ]);
     // On the spin-off's own page the longer name is its own.
     const own = ['鱿鱼游戏：真人挑战赛', '鱿鱼游戏', 'Squid Game: The Challenge'];
     const spinOff = collectRelatedAdditions(own, { id: 204082, genres: [{ id: 10764 }], seasons: [] }, SQUID.results.filter(item => item.id !== 93405), 'tv');
