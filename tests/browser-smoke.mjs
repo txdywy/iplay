@@ -151,6 +151,18 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
             writeText: async text => { window.__smoke.copied = text; }
         } });
+        // The page repeats a failed lookup once by itself; that repeat belongs
+        // to the same attempt, so it fails like the first request did.
+        const detailRepeat = {};
+        const countDetailAttempt = id => {
+            const attempts = window.__smoke.detailAttempts;
+            if (detailRepeat[id]) detailRepeat[id] = false;
+            else {
+                attempts[id] = (attempts[id] || 0) + 1;
+                detailRepeat[id] = true;
+            }
+            return attempts[id];
+        };
         // Read test modes at load: the page may rewrite its address (?q=) later.
         window.__smoke.actorRetry = new URL(location.href).searchParams.has('actor-retry');
         window.fetch = async (rawUrl, options = {}) => {
@@ -438,6 +450,13 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                             seasons: [{ seasonNumber: 2, name: '信号２', episodeCount: 8 }] }
                         : { ...candidate('The Second Signal', id), year: '2020' });
                 }
+                if (id === 64841) return json({
+                    ...candidate('多季剧集', id), mediaType: 'tv', year: '2016', genres: ['剧情'], totalSeasons: 3, totalEpisodes: 24,
+                    seasons: [1, 2, 3].map(number => ({ seasonNumber: number, name: '第 ' + number + ' 季', episodeCount: number === 3 ? 0 : 8 })),
+                    recommendations: [['推荐甲', 9.1, '喜剧'], ['推荐乙', 6.1, '恐怖'], ['片名比较长的推荐作品丙', 8.4, '剧情'], ['推荐丁', 7.9, '爱情'],
+                        ['推荐戊', 7.5, '科幻'], ['推荐己', 7.2, '悬疑'], ['推荐庚', 5.1, '恐怖']]
+                        .map(([title, rating, genre], index) => ({ ...candidate(title, 700 + index), tmdbRating: rating, genres: [genre] }))
+                });
                 if (id === 990099) return json({ error: 'TMDB entry missing' }, 404);
                 if (url.searchParams.get('season') === '99') {
                     return json({ error: '未找到第 99 季，该剧目前有 10 季。', code: 'season_not_found' }, 404);
@@ -466,17 +485,18 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 };
                 let title = titles[id] || 'Smoke Movie';
                 if (id === 116) {
-                    window.__smoke.detailAttempts[id] = (window.__smoke.detailAttempts[id] || 0) + 1;
+                    countDetailAttempt(id);
                     if (window.__smoke.detailAttempts[id] > 1) await new Promise(resolve => setTimeout(resolve, 350));
                     if (window.__smoke.detailAttempts[id] === 1 || !window.__smoke.retentionRecovery) return json({ error: 'continuing detail outage' }, 503);
+                    detailRepeat[id] = false;
                     if (window.__smoke.retentionRecovery === 'canonical') title = 'Recovered Retained Movie';
                 }
                 if (id === 106 || id === 109 || id === 111 || id === 112 || id === 113 || id === 115) {
                     await new Promise(resolve => setTimeout(resolve, 450));
                 }
                 if (id === 107 || id === 114) {
-                    window.__smoke.detailAttempts[id] = (window.__smoke.detailAttempts[id] || 0) + 1;
-                    if (window.__smoke.detailAttempts[id] === 1) return json({ error: 'temporary detail outage' }, 503);
+                    if (countDetailAttempt(id) === 1) return json({ error: 'temporary detail outage' }, 503);
+                    detailRepeat[id] = false;
                 }
                 if (id === 108) await new Promise(resolve => setTimeout(resolve, 200));
                 const artwork = id === 100 && window.__smoke.heroArtwork;
@@ -639,6 +659,11 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         quarkUrls: [...cachedResources.quarkUrls, { title: 'Resumed share', url: 'https://pan.quark.cn/s/resumed' }]
                     });
                 }
+                if (window.__smoke.resourceMode === 'seasons') return json({
+                    resources: [], wpzysResources: [], zuidouyinResources: [],
+                    quarkUrls: ['多季剧集 S01 1080P', '多季剧集 高清', '多季剧集 第二季 4K', '多季剧集 1-3季']
+                        .map((title, index) => ({ title, url: 'https://pan.quark.cn/s/season-' + index }))
+                });
                 if (window.__smoke.resourceMode === 'large') return json({
                     resources: Array.from({ length: 20 }, (_, index) => ({ title: 'Source ' + index, url: 'https://by669.org/d/' + index })),
                     wpzysResources: Array.from({ length: 20 }, (_, index) => ({ title: 'Forum ' + index, url: 'https://wpzy.org/thread-' + index + '.htm' })),
@@ -2144,6 +2169,37 @@ async function runSeasonAliasFlow() {
     assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null);
 }
 
+async function runSeasonPickerFlow() {
+    await command('Page.navigate', { url: `${baseUrl}?id=64841&type=tv&title=${encodeURIComponent('多季剧集')}` });
+    await waitFor("document.querySelector('#seasonPicker')?.hidden === false && document.querySelector('#moreWorks')?.hidden === false");
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#seasonSelect option'), option => option.textContent)"),
+        ['全部季', '第 1 季（8 集）', '第 2 季（8 集）', '第 3 季']);
+    const suggested = await evaluate("Array.from(document.querySelectorAll('#moreWorksList .actor-work-title'), title => title.textContent)");
+    assert.equal(suggested.length, 6);
+    assert.equal(suggested[0], '推荐甲', 'the best match to the preferences comes first');
+    assert.equal(suggested.includes('推荐庚'), false, 'the weakest match is left out');
+    await evaluate("window.__smoke.resourceMode = 'seasons'; document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
+    await waitFor("document.querySelectorAll('#quarkUrlList .link-item').length === 4");
+    await evaluate("const select = document.querySelector('#seasonSelect'); select.value = '2'; select.dispatchEvent(new Event('change', { bubbles: true }))");
+    await waitFor("document.querySelector('#quarkUrlList .link-title').textContent === '多季剧集 第二季 4K'");
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#quarkUrlList .link-title'), title => title.textContent)"),
+        ['多季剧集 第二季 4K', '多季剧集 1-3季', '多季剧集 高清', '多季剧集 S01 1080P']);
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), '2');
+    assert.match(await evaluate("document.querySelector('#workDuration').textContent"), /第 2 季/);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, 'the new sections fit a phone');
+    for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1440, 900, false]]) { // TEMP-SHOTS
+        await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+        await new Promise(resolve => setTimeout(resolve, 900));
+        const { data } = await command('Page.captureScreenshot', { format: 'jpeg', quality: 45, captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width, height: await evaluate('document.documentElement.scrollHeight'), scale: 1 } });
+        for (let at = 0; at < data.length; at += 8000) console.log(`SHOT ${name} ${data.slice(at, at + 8000)}`);
+    }
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await evaluate("document.querySelector('#moreWorksList button').click()");
+    await waitFor("new URL(location.href).searchParams.get('id') === '700'");
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null, 'a season never follows the visitor to another title');
+}
+
 async function runMissingSeasonFlow() {
     await command('Page.navigate', { url: `${baseUrl}?id=990099&type=tv&season=2&title=Missing` });
     await waitFor("document.querySelector('#dataNotice[role=alert]')?.textContent.includes('条目不存在')");
@@ -2541,6 +2597,7 @@ try {
     await runSharedIdentityValidationFlow();
     await runCanonicalEnrichmentFlow();
     await runSeasonAliasFlow();
+    await runSeasonPickerFlow();
     await runMissingSeasonFlow();
     await runAlternatingResourceRetryFlow();
     await runCanonicalDetailRetryResourceFlow();
