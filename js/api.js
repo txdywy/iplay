@@ -164,9 +164,40 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_M
     }
 }
 
+// TMDB limits requests per address, and the Worker shares its addresses with
+// others. It already retried for a second or two; a new request a moment later
+// usually leaves from another address. Only gateway errors and dropped
+// connections are asked again, once.
+const TMDB_RETRY_DELAY_MS = 1200;
+
+function pause(delayMs, signal) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', cancel);
+            resolve();
+        }, delayMs);
+        function cancel() {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+        }
+        signal?.addEventListener('abort', cancel, { once: true });
+    });
+}
+
+async function fetchTmdb(url, options = {}) {
+    try {
+        return await fetchWithTimeout(url, options);
+    } catch (error) {
+        const dropped = error instanceof TypeError;
+        if (error?.name === 'AbortError' || !(dropped || error?.status === 502 || error?.status === 503)) throw error;
+        await pause(TMDB_RETRY_DELAY_MS, options.signal);
+        return fetchWithTimeout(url, options);
+    }
+}
+
 export const TmdbAPI = {
     async search(query, options = {}) {
-        const data = await fetchWithTimeout(`${API_BASE}/api/tmdb/search?q=${encodeURIComponent(query)}&${RELEASE_PARAM}`, options);
+        const data = await fetchTmdb(`${API_BASE}/api/tmdb/search?q=${encodeURIComponent(query)}&${RELEASE_PARAM}`, options);
         if (isPlainObject(data) && 'prefetched' in data) {
             rememberPrefetched(data.prefetched);
             delete data.prefetched;
@@ -183,12 +214,12 @@ export const TmdbAPI = {
             ...requestOptions
         } = options;
         const url = tmdbPersonUrl(query, { personId, offset, limit, mediaType, sort });
-        return readPrefetched(url, requestOptions) || fetchWithTimeout(url, requestOptions);
+        return readPrefetched(url, requestOptions) || fetchTmdb(url, requestOptions);
     },
     async getDetail(id, type, options = {}) {
         const { season, ...requestOptions } = options;
         const url = tmdbDetailUrl(id, type, season);
-        return readPrefetched(url, requestOptions) || fetchWithTimeout(url, requestOptions);
+        return readPrefetched(url, requestOptions) || fetchTmdb(url, requestOptions);
     }
 };
 

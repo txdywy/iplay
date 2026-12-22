@@ -1100,7 +1100,7 @@ test('TMDB search uses a bounded Douban alias fallback for Chinese queries', asy
     assert.ok(requestedHosts.includes('movie.douban.com'));
 });
 
-test('TMDB detail does not retry another media type after upstream rate limiting', async t => {
+test('TMDB detail retries a rate limit but never another media type', async t => {
     const originalCaches = globalThis.caches;
     const originalFetch = globalThis.fetch;
     let fetchCalls = 0;
@@ -1111,8 +1111,9 @@ test('TMDB detail does not retry another media type after upstream rate limiting
             put: async () => undefined
         }
     };
-    globalThis.fetch = async () => {
+    globalThis.fetch = async url => {
         fetchCalls += 1;
+        assert.equal(new URL(url).pathname, '/3/movie/42');
         return Response.json({ status_message: 'TMDB rate limit exceeded' }, { status: 429 });
     };
     t.after(() => {
@@ -1129,7 +1130,7 @@ test('TMDB detail does not retry another media type after upstream rate limiting
     );
 
     assert.equal(response.status, 503);
-    assert.equal(fetchCalls, 1);
+    assert.equal(fetchCalls, 3);
 });
 
 test('untyped TMDB detail retries the alternate media type only after a not-found response', async t => {

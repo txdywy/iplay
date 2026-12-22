@@ -287,6 +287,9 @@ const SCHEDULED_REFRESH_CONCURRENCY = 4;
 // plan allows 50 per invocation, Cache API calls included.
 const MAX_SCHEDULED_REFRESH_TITLES = 12;
 
+// No retries or backup copies: each would add to the 4 subrequests above.
+const SCHEDULED_FETCH_OPTIONS = { refreshCache: true, retries: 0, backup: false };
+
 async function refreshScheduledData(env, ctx) {
     const titles = getScheduledRefreshTitles(env);
     if (titles.length === 0) return;
@@ -320,7 +323,7 @@ async function refreshTitleData(title, env, ctx) {
         language: "zh-CN",
         include_adult: "false",
         page: "1"
-    }, env, ctx, { refreshCache: true });
+    }, env, ctx, SCHEDULED_FETCH_OPTIONS);
 
     const candidates = Array.isArray(searchData.results)
         ? searchData.results.filter(item => isObject(item) && (item.media_type === "movie" || item.media_type === "tv"))
@@ -332,5 +335,5 @@ async function refreshTitleData(title, env, ctx) {
     await fetchTmdbJson(`/${best.media_type}/${best.id}`, {
         language: "zh-CN",
         append_to_response: "external_ids,credits"
-    }, env, ctx, { refreshCache: true });
+    }, env, ctx, SCHEDULED_FETCH_OPTIONS);
 }

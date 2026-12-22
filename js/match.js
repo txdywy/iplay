@@ -72,6 +72,17 @@ export function pickBestTmdbMatch(results, query) {
     return yearMatch || null;
 }
 
+// An obscure work can carry exactly the short name people use for a famous one
+// ("哪吒" is a little-seen series, 哪吒之魔童闹海 the film). Opening it unasked
+// would look like the wrong result, so let the visitor choose.
+export function isOvershadowedMatch(ranked) {
+    const votes = item => Math.max(0, Number(item?.tmdbVotes) || 0);
+    const [top, ...others] = ranked;
+    const topVotes = votes(top);
+    return topVotes < 50 && others.slice(0, 8)
+        .some(item => (getTmdbScore(item) ?? 0) >= 0.72 && votes(item) >= Math.max(200, topVotes * 20));
+}
+
 export function shouldConfirmTmdbCandidate(results) {
     const ranked = rankTmdbCandidates(results);
     if (ranked.length === 0) return false;
@@ -86,6 +97,7 @@ export function shouldConfirmTmdbCandidate(results) {
 
     if (topConfidence !== 'high') return true;
     if (topScore === null || secondScore === null) return false;
+    if (isOvershadowedMatch(ranked)) return true;
     return topScore - secondScore < CLOSE_MATCH_GAP;
 }
 

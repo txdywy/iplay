@@ -137,5 +137,5 @@ test('an upstream that asks to stop gets no follow-up lookup', async t => {
 
     // TMDB throttling the Worker is an outage for the visitor, not their own rate limit.
     assert.equal(response.status, 503);
-    assert.deepEqual(paths(calls), ['/3/search/multi']);
+    assert.deepEqual(paths(calls), Array(3).fill('/3/search/multi'), 'the same request is retried; nothing else follows');
 });
