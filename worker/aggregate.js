@@ -436,8 +436,14 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
             hidden.other_work = (hidden.other_work || 0) + 1;
             continue;
         }
-        if (candidate.needsYear && status !== undefined && (status === 'available' || status === 'passcode_required')
+        if (candidate.needsYear && (status === undefined || status === 'available' || status === 'passcode_required')
             && !contentNamesWork(result, matchesTitle, identity, { explicitYear: true })) {
+            // Until the share itself has answered, nothing says which film this
+            // is: leave it for the next check instead of listing it.
+            if (status === undefined || result.contentPending) {
+                unchecked += 1;
+                continue;
+            }
             hidden.year_unconfirmed = (hidden.year_unconfirmed || 0) + 1;
             continue;
         }
@@ -596,6 +602,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 const priorChecks = new Map(previous?.checked || []);
                 for (const item of added) {
                     const old = byId.get(item.id);
+                    // Another index states the year this post left out.
+                    if (old?.needsYear && !item.needsYear) delete old.needsYear;
                     if (!old && byId.size >= MAX_CANDIDATES) continue;
                     if (!old) byId.set(item.id, item);
                     else if (item.credential && !old.credential) {

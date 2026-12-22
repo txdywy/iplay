@@ -837,3 +837,23 @@ test('a request the index refused does not count toward its shared cooldown', as
     await aggregate(world, '丁剧');
     assert.ok([...world.cache.entries.keys()].some(key => key.includes('aggregate-index-down')), 'a server fault is recorded');
 });
+
+test('a film post without a year is listed only once its share names the year', async t => {
+    const extra = '&id=1&type=movie&year=2023';
+    const shares = {
+        down: { throws: true }, unread: { title: '测试片 4K', entries: ['测试片 2023'], listingDown: true },
+        right: { title: '测试片 (2023) 4K', entries: ['a.mkv'] }, bare: { title: '测试片 4K', entries: ['测试片'] },
+        remake: { title: '测试片 (1999)', entries: ['测试片'] }
+    };
+    const world = mockWorld(t, { pansou: Object.keys(shares).map(id => post(id, '测试片 4K')), shares });
+    t.mock.method(console, 'warn', () => {});
+    const first = await (await aggregate(world, '测试片', { extra })).json();
+    assert.deepEqual(first.results.map(item => item.url.split('/').at(-1)), ['right']);
+    assert.equal(first.meta.unchecked, 2, 'shares that did not answer wait for the next check');
+    assert.equal(first.meta.hidden.year_unconfirmed, 2);
+    shares.down = { title: '测试片 2023', entries: ['a.mkv'] };
+    shares.unread.listingDown = false;
+    const resumed = await (await aggregate(world, '测试片', { extra: `${extra}&resume=1` })).json();
+    assert.deepEqual(resumed.results.map(item => item.url.split('/').at(-1)).sort(), ['down', 'right', 'unread']);
+    assert.equal(resumed.meta.unchecked, 0);
+});

@@ -1912,7 +1912,7 @@ function rankedResourceItems(items, { probeSignal, newUrls }) {
         const contents = id && checks?.get(quarkCheckKey({ id, password: formatQuarkCopyText(item) }))?.outcome?.detail;
         return {
             season: activeDetailState?.requestedSeason
-                ? matchSeason([item.shareTitle, item.title, contents, item.sourceTitle], activeDetailState.requestedSeason,
+                ? matchSeason([item.shareTitle, item.title, contents, item.entries?.map(entry => entry.name).join(' / '), item.sourceTitle], activeDetailState.requestedSeason,
                     [work?.title, work?.detail?.originalTitle])
                 : undefined,
             visits: openedLinks.get(item.url) || 0,

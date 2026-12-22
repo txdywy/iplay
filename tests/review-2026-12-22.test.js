@@ -249,6 +249,7 @@ test('the season picker, suggestions and copy fallback are wired into the page',
     assert.match(html, /<label id="seasonPicker"[^>]*hidden>想看\s*<select id="seasonSelect">/);
     assert.match(html, /<section id="moreWorks" aria-labelledby="moreWorksHeading"[^>]*hidden>/);
     assert.ok(html.indexOf('id="moreWorks"') > html.indexOf('id="aggregatePanel"'), 'suggestions come after the resources');
+    assert.match(main, /item\.entries\?\.map/, 'folder names of aggregate shares count as season evidence');
     assert.equal(main.match(/clipboard\.writeText/g).length, 1, 'every copy goes through the fallback');
     assert.match(main, /document\.execCommand\('copy'\)/);
 });
