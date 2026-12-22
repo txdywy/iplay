@@ -1092,6 +1092,8 @@ async function runRecentWorksFlow() {
     await search('Test Movie');
     await assertSearchReady('Test Movie');
     await waitFor("!document.querySelector('#favoriteToggle').disabled && document.querySelector('#recentList a span').textContent === 'Test Movie'");
+    // The page focuses the new title on its next frame; let that happen first.
+    await nextFrames();
     await evaluate("document.querySelector('#scoreShortcut').click()");
     assert.equal(await evaluate('document.activeElement.id'), 'recommendationHeading');
     await evaluate('history.back()');
