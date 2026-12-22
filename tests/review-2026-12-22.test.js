@@ -105,6 +105,29 @@ test('an English query finds a foreign film known by its English title', async t
     assert.ok(shouldConfirmTmdbCandidate(body.results), 'two films share the name: the visitor picks');
 });
 
+test('a spin-off known under the typed title does not hide the main work', async t => {
+    // As TMDB answers: the series carries the Traditional title only as its
+    // zh-TW name, while the live-action film lists it as an alternative title.
+    mockUpstreams(t, titles(url => [
+        { id: 1429, media_type: 'tv', name: isChinese(url) ? '进击的巨人' : '進擊的巨人', original_name: '進撃の巨人', original_language: 'ja', first_air_date: '2013-04-07', vote_count: 7000 },
+        { id: 295830, media_type: 'movie', title: isChinese(url) ? '进击的巨人真人版：前篇' : '進擊的巨人 ATTACK ON TITAN', original_title: '進撃の巨人 ATTACK ON TITAN', original_language: 'ja', release_date: '2015-08-01', vote_count: 923 }
+    ], url => url.pathname.endsWith('/alternative_titles')
+        ? Response.json({ titles: url.pathname.includes('295830') ? [{ title: '進擊的巨人' }] : [], results: [] })
+        : Response.json(tmdbDetail({ id: Number(url.pathname.split('/').at(-1)), name: '进击的巨人', title: '真人版', seasons: [] }))));
+    const { body } = await search('進擊的巨人');
+    assert.equal(body.results[0]?.id, 1429);
+});
+
+test('only little-known namesakes in the Chinese answer: the English one is asked too', async t => {
+    const namesakes = [1982, 2004, 2015].map((year, index) => ({ id: 48311 + index, media_type: 'movie', title: 'Parasite', original_title: 'Parasite', original_language: 'en', release_date: `${year}-01-01`, vote_count: 93 - index }));
+    const { calls } = mockUpstreams(t, titles(url => isChinese(url) ? namesakes
+        : [{ id: 496243, media_type: 'movie', title: 'Parasite', original_title: '기생충', original_language: 'ko', release_date: '2019-05-30', vote_count: 19000 }, ...namesakes]));
+    const { body } = await search('Parasite');
+    assert.equal(body.results[0].id, 496243, 'the film people mean comes first');
+    assert.ok(shouldConfirmTmdbCandidate(body.results));
+    assert.equal(calls.filter(url => url.pathname.endsWith('/search/multi')).length, 2);
+});
+
 test('titles people use are checked against TMDB\'s alternative titles', async t => {
     const cases = [
         ['哪吒2', { id: 980477, title: '哪吒之魔童闹海', original_title: '哪吒之魔童闹海', release_date: '2025-01-29', vote_count: 500 }],
@@ -179,7 +202,7 @@ test('season names in resource titles are read', () => {
         ['鱿鱼游戏 第二季 4K', '鱿鱼游戏', [2]], ['鱿鱼游戏2 (2024) 全7集', '鱿鱼游戏', [2]], ['鱿鱼游戏1-3季', '鱿鱼游戏', [1, 2, 3]],
         ['Squid.Game.S02E01.2160p', 'Squid Game', [2]], ['Squid Game S01-S03', 'Squid Game', [1, 2, 3]],
         ['老友记 全十季', '老友记', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], ['爱情公寓 第十二季', '爱情公寓', [12]],
-        ['第1季-第3季 打包', '', [1, 2, 3]], ['请回答1988 全20集', '请回答', []], ['庆余年 20集', '庆余年', []],
+        ['第1季-第3季 打包', '', [1, 2, 3]], ['鱿鱼游戏1-3合集全', '鱿鱼游戏', [1, 2, 3]], ['庆余年1-36集', '庆余年', []], ['请回答1988 全20集', '请回答', []], ['庆余年 20集', '庆余年', []],
         ['庆余年4K 国语', '庆余年', []], ['一年四季', '', []], ['', '', []]
     ];
     for (const [text, title, seasons] of cases) assert.deepEqual([...readSeasonNumbers(text, [title])], seasons, text);

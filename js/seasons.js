@@ -105,9 +105,16 @@ export function readSeasonNumbers(text, titles = []) {
     for (const title of titles) {
         const name = typeof title === 'string' ? title.normalize('NFKC').trim().toLowerCase() : '';
         const at = name ? lower.indexOf(name) : -1;
+        const rest = at < 0 ? '' : lower.slice(at + name.length);
+        // "片名1-3合集"
+        const range = /^\s?(\d{1,2})\s*[-–—~～至到]\s*(\d{1,2})(?!\d|\s*(?:集|话|話|期|部|月|日))/u.exec(rest);
+        if (range) {
+            addRange(Number(range[1]), Number(range[2]));
+            continue;
+        }
         // One digit right after the name, not a year, an episode or a quality.
         const number = at < 0 ? null
-            : /^\s?([2-9])(?![\d.]|\s*(?:集|话|話|期|部|月|日|k|[-~至到]))/u.exec(lower.slice(at + name.length))?.[1];
+            : /^\s?([2-9])(?![\d.]|\s*(?:集|话|話|期|部|月|日|k|[-~至到]))/u.exec(rest)?.[1];
         if (number) seasons.add(Number(number));
     }
     return seasons;
