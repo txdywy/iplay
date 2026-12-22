@@ -204,6 +204,10 @@ export const TmdbAPI = {
         }
         return data;
     },
+    async trending(options = {}) {
+        return fetchWithTimeout(`${API_BASE}/api/tmdb/trending?${RELEASE_PARAM}`, options);
+    },
+
     async searchPerson(query, options = {}) {
         const {
             personId,

@@ -206,11 +206,17 @@ const TMDB_RECOMMENDATION_LIMIT = 12;
 // Works TMDB suggests to people who liked this one. Only entries a card can
 // show: a poster, a title and enough ratings to rank by.
 function normalizeTmdbRecommendations(data, type) {
-    if (!Array.isArray(data.recommendations?.results)) return [];
-    const seen = new Set([`${type}:${data.id}`]);
+    return pickTmdbWorks(data.recommendations?.results, type, TMDB_RECOMMENDATION_LIMIT, [`${type}:${data.id}`]);
+}
+
+function pickTmdbWorks(results, type, limit, exclude = []) {
+    if (!Array.isArray(results)) return [];
+    const seen = new Set(exclude);
     const works = [];
-    for (const item of data.recommendations.results.filter(isObject)) {
-        const mediaType = item.media_type === "movie" || item.media_type === "tv" ? item.media_type : type;
+    for (const item of results.filter(isObject)) {
+        // A trending list also holds people, whose type no card can show.
+        const mediaType = item.media_type === "movie" || item.media_type === "tv" ? item.media_type : item.media_type ? null : type;
+        if (!mediaType) continue;
         const id = toSafeTmdbId(item.id);
         const title = getTmdbTitle(item, mediaType);
         const poster = tmdbImage(item.poster_path, "w342");
@@ -231,7 +237,7 @@ function normalizeTmdbRecommendations(data, type) {
             tmdbRating: toFiniteMetric(item.vote_average),
             tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(item.vote_count, 0)))
         });
-        if (works.length === TMDB_RECOMMENDATION_LIMIT) break;
+        if (works.length === limit) break;
     }
     return works;
 }
@@ -332,7 +338,7 @@ export function normalizeTmdbDetail(data, type) {
 
 function isValidTmdbPayload(path, data, params = {}) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-    if (/^\/search\/(?:multi|movie|tv|person)$/.test(path)) return Array.isArray(data.results);
+    if (/^\/(?:search\/(?:multi|movie|tv|person)|trending\/all\/week)$/.test(path)) return Array.isArray(data.results);
     if (/^\/find\/[^/]+$/.test(path)) return Array.isArray(data.movie_results) && Array.isArray(data.tv_results);
     if (/^\/(?:movie|tv)\/\d+$/.test(path)) {
         const appended = String(params.append_to_response || "").split(",");
@@ -1844,6 +1850,21 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
     } catch (e) {
         logEvent("error", "tmdb_search_failed", { error: logErrorMessage(e) });
         return errorResponse(e);
+    }
+}
+
+const TMDB_TRENDING_LIMIT = 20;
+
+// What people are watching this week, for the home page. The list is the same
+// for every visitor and cached for a day; the page ranks it by taste.
+export async function handleTmdbTrending(env, ctx) {
+    try {
+        const data = await fetchTmdbJson("/trending/all/week", { language: "zh-CN" }, env, ctx,
+            { deadline: createDeadline(FALLBACK_TOTAL_TIMEOUT_MS) });
+        return jsonResponse({ results: pickTmdbWorks(data.results, null, TMDB_TRENDING_LIMIT) }, 200,
+            { "Cache-Control": "public, max-age=3600" });
+    } catch (error) {
+        return errorResponse(error);
     }
 }
 

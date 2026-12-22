@@ -34,6 +34,7 @@ import {
     handleTmdbDetail,
     handleTmdbPersonSearch,
     handleTmdbSearch,
+    handleTmdbTrending,
     pickBestTmdbPosterCandidate
 } from './tmdb.js';
 import {
@@ -157,6 +158,8 @@ export default {
             if (path === "/api/tmdb/search") {
                 return withCors(await handleTmdbSearch(url.searchParams.get("q"), env, ctx), request, env);
             }
+
+            if (path === "/api/tmdb/trending") return withCors(await handleTmdbTrending(env, ctx), request, env);
 
             if (path === "/api/tmdb/person") {
                 return withCors(await handleTmdbPersonSearch(

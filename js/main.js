@@ -248,7 +248,7 @@ function focusActorHeading() {
     });
 }
 
-function createActorCreditCard(credit, query, searchId, searchOptions) {
+function createActorCreditCard(credit, query, searchId, searchOptions, open = () => openCredit(credit, query, searchId, searchOptions)) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.mediaId = String(credit.id);
@@ -321,7 +321,7 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
 
     button.appendChild(image);
     button.appendChild(content);
-    button.addEventListener('click', () => openCredit(credit, query, searchId, searchOptions));
+    button.addEventListener('click', open);
     return button;
 }
 
@@ -2701,12 +2701,10 @@ function renderScore(data, sourceLabel) {
 
 const MORE_WORKS_LIMIT = 6;
 
-// What to watch next: TMDB's suggestions for this title, best match to the
-// visitor's own preferences first.
-function renderMoreWorks() {
-    const { viewModel, searchId, sessionOptions } = activeDetailState || {};
+// Scored as a detail page would be, best first, without what it advises against.
+function rankWorks(works, limit) {
     const seen = new Set();
-    const works = (viewModel?.detail?.recommendations || [])
+    return (Array.isArray(works) ? works : [])
         .filter(work => work?.id && work.title && !seen.has(`${work.mediaType}:${work.id}`) && seen.add(`${work.mediaType}:${work.id}`))
         .map(work => ({
             ...work,
@@ -2715,12 +2713,40 @@ function renderMoreWorks() {
                 summary: work.summary, source: 'tmdb', originalLanguage: work.originalLanguage
             }).score
         }))
-        // Below 50 the page itself advises against watching.
         .filter(work => work.matchScore >= 50)
         .sort((a, b) => b.matchScore - a.matchScore)
-        .slice(0, MORE_WORKS_LIMIT);
+        .slice(0, limit);
+}
+
+// What to watch next: TMDB's suggestions for this title, best match to the
+// visitor's own preferences first.
+function renderMoreWorks() {
+    const { viewModel, searchId, sessionOptions } = activeDetailState || {};
+    const works = rankWorks(viewModel?.detail?.recommendations, MORE_WORKS_LIMIT);
     els.moreWorks.hidden = works.length === 0;
     els.moreWorksList.replaceChildren(...works.map(work => createActorCreditCard(work, work.title, searchId, sessionOptions)));
+}
+
+const WEEKLY_WORKS_LIMIT = 6;
+const WEEKLY_WORKS_MIN = 3;
+let weeklyWorks = null;
+
+// The home page works without it: asked for after the page has settled, and
+// left out when the list cannot be had or little in it is worth recommending.
+async function showWeeklyWorks() {
+    if (document.body.classList.contains('has-content')) return;
+    weeklyWorks ??= TmdbAPI.trending().then(data => data?.results, () => null);
+    const results = await weeklyWorks;
+    // Ask again on the next visit to the home page.
+    if (!results) weeklyWorks = null;
+    const works = rankWorks(results, WEEKLY_WORKS_LIMIT);
+    document.getElementById('weeklyWorks').hidden = works.length < WEEKLY_WORKS_MIN;
+    document.getElementById('weeklyList').replaceChildren(...works.map(work =>
+        createActorCreditCard(work, work.title, null, null, () => openStoredWork(work))));
+}
+
+function scheduleWeeklyWorks() {
+    setTimeout(() => void showWeeklyWorks(), 300);
 }
 
 function createPosterContext(candidate, enrichmentQuery, viewModel, searchId, searchOptions, loadId) {
@@ -4003,6 +4029,20 @@ function readRecentWorks() {
     }
 }
 
+function getStoredWorkSearch({ id, mediaType, title, season = null }) {
+    const params = new window.URLSearchParams({ id, type: mediaType, title });
+    if (season) params.set('season', season);
+    return '?' + params;
+}
+
+// Opens a work the home page knows without a search.
+function openStoredWork(work) {
+    const url = new URL(getStoredWorkSearch(work), window.location.href);
+    const method = url.search === window.location.search ? 'replaceState' : 'pushState';
+    setAppHistoryState(method, { kind: 'detail', id: work.id, mediaType: work.mediaType, season: work.season || null, title: work.title }, getAppHistoryUrl(url));
+    void restoreUrlState();
+}
+
 function renderRecentWorks(work) {
     const panel = document.getElementById('recentWorks');
     const list = document.getElementById('recentList');
@@ -4032,18 +4072,13 @@ function renderRecentWorks(work) {
     for (const { id, mediaType, title, season } of recent) {
         const row = document.createElement('li');
         const link = document.createElement('a');
-        const params = new window.URLSearchParams({ id, type: mediaType, title });
-        if (season) params.set('season', season);
-        link.href = '?' + params;
+        link.href = getStoredWorkSearch({ id, mediaType, title, season });
         // Open in place like a favorite; keep the address for a new tab.
         link.addEventListener('click', event => {
             if (event.defaultPrevented || event.button !== 0
                 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            const url = new URL(link.href, window.location.href);
-            const method = url.search === window.location.search ? 'replaceState' : 'pushState';
-            setAppHistoryState(method, { kind: 'detail', id, mediaType, season: season || null, title }, getAppHistoryUrl(url));
-            void restoreUrlState();
+            openStoredWork({ id, mediaType, title, season });
         });
         const name = document.createElement('span');
         name.textContent = title;
@@ -4438,6 +4473,7 @@ function resetInitialView() {
     hideDataNotice();
     setSearching(false);
     setSearchStatus('输入电影、剧集或演员名称开始搜索');
+    scheduleWeeklyWorks();
 }
 
 document.querySelectorAll('[data-share-current]').forEach(button => {
