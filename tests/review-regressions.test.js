@@ -1271,14 +1271,14 @@ test('resource titles match TMDB aliases, separator variants and adjacent movie 
         const url = new URL(input);
         if (url.hostname === 'api.themoviedb.org') {
             tmdbPaths.push(url.pathname);
-            if (url.pathname === '/3/movie/1022789/alternative_titles') return Response.json({ id: 1022789, titles: [
+            return Response.json({ id: 1022789, title: '哪吒之魔童闹海', original_title: '哪吒之魔童闹海', external_ids: {}, credits: { cast: [], crew: [] },
+                alternative_titles: { titles: [
                 { iso_3166_1: 'CN', title: '哪吒2' },
                 { iso_3166_1: 'TW', title: '哪吒之魔童鬧海' },
                 { iso_3166_1: 'US', title: 'Ne Zha 2' },
                 { iso_3166_1: 'RU', title: 'Нэчжа 2' },
                 { iso_3166_1: 'US', title: 'NZ' }
-            ] });
-            return Response.json({ id: 1022789, title: '哪吒之魔童闹海', original_title: '哪吒之魔童闹海', external_ids: {}, credits: { cast: [], crew: [] } });
+            ] } });
         }
         if (url.pathname === '/api/discussions') return Response.json({ data: [
             '哪吒2 (2025) 4K 国语中字',
@@ -1302,7 +1302,8 @@ test('resource titles match TMDB aliases, separator variants and adjacent movie 
         'Ne.Zha.2.2025.2160p 夸克',
         '哪吒之魔童闹海 2026 流媒体版'
     ]);
-    assert.ok(tmdbPaths.includes('/3/movie/1022789/alternative_titles'));
+    // The names come with the detail the page already asked for.
+    assert.deepEqual(tmdbPaths.sort(), ['/3/movie/1022789', '/3/search/multi']);
 });
 
 test('the scheduled refresh does nothing unless titles are configured', async t => {

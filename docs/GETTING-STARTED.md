@@ -162,7 +162,7 @@ python3 -m http.server 8080
 ### CORS 跨域错误
 
 - 确保前端页面是通过 `http://localhost:8080`（或 HTTPS 的 GitHub Pages）访问，而非直接打开 `file://` 协议的 HTML 文件
-- `http://localhost:8080` 和线上域名 `https://iplay.hackx64.eu.org` 默认允许跨域；自定义前端域名请在 Worker 中设置 `CORS_ALLOWED_ORIGINS`（多个 Origin 用英文逗号分隔）
+- 线上域名 `https://iplay.hackx64.eu.org` 默认允许跨域，`http://localhost:8080` 只对在本机运行的 Worker（`wrangler dev`）默认允许；自定义前端域名请在 Worker 中设置 `CORS_ALLOWED_ORIGINS`（多个 Origin 用英文逗号分隔）
 
 ### `npm run build` 失败
 

@@ -159,7 +159,7 @@ const API_BASE = location.hostname === 'localhost' || location.hostname === '127
 4. Add the same origin to `connect-src` in the Content-Security-Policy `<meta>` tag of `index.html`; otherwise the browser blocks every API call. `tests/ui-contract.test.js` checks that the two match.
 5. Save the files and run `npm run build` so the generated JavaScript bundle includes the new URL.
 
-> **Important:** The Worker allows `https://iplay.hackx64.eu.org`, local Wrangler origins, and `http://localhost:8080` / `http://127.0.0.1:8080` by default. Add other static-host origins through `CORS_ALLOWED_ORIGINS`; responses vary on `Origin` rather than using a wildcard.
+> **Important:** The Worker allows `https://iplay.hackx64.eu.org` by default. A Worker running on your own machine (`wrangler dev`) also allows local origins such as `http://localhost:8080` / `http://127.0.0.1:8080`. Add other static-host origins through `CORS_ALLOWED_ORIGINS`; responses vary on `Origin` rather than using a wildcard.
 
 ---
 
