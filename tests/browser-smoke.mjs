@@ -212,6 +212,9 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         searchMeta: { matchScore: 1, matchedBy: 'season-alias-exact', season: direct ? 2 : null }
                     });
                 }
+                if (query === '多季剧集') {
+                    return json({ results: [{ ...candidate(query, 64841), mediaType: 'tv', year: '2016' }], searchMeta: { matchScore: 1, matchedBy: 'title-exact' } });
+                }
                 if (query === 'Friends s99') {
                     return json({
                         results: [{ ...candidate('Friends', 118), mediaType: 'tv' }],
@@ -2174,7 +2177,10 @@ async function runSeasonAliasFlow() {
 }
 
 async function runSeasonPickerFlow() {
-    await command('Page.navigate', { url: `${baseUrl}?id=64841&type=tv&title=${encodeURIComponent('多季剧集')}` });
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
+    await evaluate("window.__smoke.resourceMode = 'seasons'");
+    await search('多季剧集');
     await waitFor("document.querySelector('#seasonPicker')?.hidden === false && document.querySelector('#moreWorks')?.hidden === false");
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#seasonSelect option'), option => option.textContent)"),
         ['全部季', '第 1 季（8 集）', '第 2 季（8 集）', '第 3 季']);
@@ -2182,7 +2188,7 @@ async function runSeasonPickerFlow() {
     assert.equal(suggested.length, 6);
     assert.equal(suggested[0], '推荐甲', 'the best match to the preferences comes first');
     assert.equal(suggested.includes('推荐庚'), false, 'the weakest match is left out');
-    await evaluate("window.__smoke.resourceMode = 'seasons'; document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
+    await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
     await waitFor("document.querySelectorAll('#quarkUrlList .link-item').length === 4");
     await evaluate("const select = document.querySelector('#seasonSelect'); select.value = '2'; select.dispatchEvent(new Event('change', { bubbles: true }))");
     await waitFor("document.querySelector('#quarkUrlList .link-title').textContent === '多季剧集 第二季 4K'");
