@@ -2709,6 +2709,8 @@ function renderMoreWorks() {
                 summary: work.summary, source: 'tmdb', originalLanguage: work.originalLanguage
             }).score
         }))
+        // Below 50 the page itself advises against watching.
+        .filter(work => work.matchScore >= 50)
         .sort((a, b) => b.matchScore - a.matchScore)
         .slice(0, MORE_WORKS_LIMIT);
     els.moreWorks.hidden = works.length === 0;

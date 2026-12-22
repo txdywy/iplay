@@ -2186,9 +2186,9 @@ async function runSeasonPickerFlow() {
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#seasonSelect option'), option => option.textContent)"),
         ['全部季', '第 1 季（8 集）', '第 2 季（8 集）', '第 3 季']);
     const suggested = await evaluate("Array.from(document.querySelectorAll('#moreWorksList .actor-work-title'), title => title.textContent)");
-    assert.equal(suggested.length, 6);
+    assert.equal(suggested.length, 5);
     assert.equal(suggested[0], '推荐甲', 'the best match to the preferences comes first');
-    assert.equal(suggested.includes('推荐庚'), false, 'the weakest match is left out');
+    assert.equal(suggested.some(title => ['推荐乙', '推荐庚'].includes(title)), false, 'titles the score advises against are left out');
     await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
     await waitFor("document.querySelectorAll('#quarkUrlList .link-item').length === 4");
     await evaluate("const select = document.querySelector('#seasonSelect'); select.value = '2'; select.dispatchEvent(new Event('change', { bubbles: true }))");
@@ -2198,14 +2198,6 @@ async function runSeasonPickerFlow() {
     assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), '2');
     assert.match(await evaluate("document.querySelector('#workDuration').textContent"), /第 2 季/);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, 'the new sections fit a phone');
-    for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1440, 900, false]]) { // TEMP-SHOTS
-        await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
-        await new Promise(resolve => setTimeout(resolve, 900));
-        const { data } = await command('Page.captureScreenshot', { format: 'jpeg', quality: 45, captureBeyondViewport: true,
-            clip: { x: 0, y: 0, width, height: await evaluate('document.documentElement.scrollHeight'), scale: 1 } });
-        for (let at = 0; at < data.length; at += 8000) console.log(`SHOT ${name} ${data.slice(at, at + 8000)}`);
-    }
-    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await evaluate("document.querySelector('#moreWorksList button').click()");
     await waitFor("new URL(location.href).searchParams.get('id') === '700'");
     assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null, 'a season never follows the visitor to another title');
