@@ -271,3 +271,8 @@
   #synopsisHeading, #recommendationHeading { font-size: 1.4375rem; }
   .report-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.more-works { padding-block: 2rem 1rem; margin-top: 2rem; border-top: 1px solid var(--rule); }
+.more-works h3 { font-size: 1.5625rem; font-weight: 650; line-height: 1.4; }
+.more-works p { margin-block: 0.25rem 1.25rem; font-size: 0.875rem; color: var(--muted); }
+.actor-work .work-match { color: var(--warm); }

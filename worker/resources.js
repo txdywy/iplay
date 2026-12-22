@@ -42,6 +42,7 @@ import {
     DOUBAN_SEARCH_HEADERS
 } from './douban.js';
 import {
+    TMDB_DETAIL_APPEND,
     fetchTmdbJson,
     getTmdbAuth,
     validatePersonMediaType
@@ -85,11 +86,13 @@ const RESOURCE_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 // passwords stay within their own links. Never truncate a malformed Quark path
 // into a different, apparently valid share. A passcode label or full-width
 // colon glued to a link ("…/s/abc提取码：ab12") is prose, not part of the URL.
-const RESOURCE_LINK_PATTERN = /(?:https?:\/\/|(?:pan|drive)\.quark\.cn\/s\/)(?:(?!提取码|密码|访问码)[^\s"'<>\\(),\x5B\x5D，。；;、（）【】《》：])+/gi;
+// Share tokens are ASCII, so a Quark link also ends at the first other
+// character: posts put "！", an emoji, "|密码ab12" or a sentence right after it.
+const RESOURCE_LINK_PATTERN = /(?:https?:\/\/)?(?:pan|drive)\.quark\.cn\/s\/[^\s"'<>\\(),\x5B\x5D;|\u0080-\uFFFF]+|https?:\/\/(?:(?!提取码|密码|访问码)[^\s"'<>\\(),\x5B\x5D，。；;、（）【】《》：])+/gi;
 
 // Keep a single whitespace run on each side of the optional separator. Two
 // adjacent `\s*` let a long blank run backtrack quadratically on forum HTML.
-const QUARK_PASSWORD_PATTERN = /(?:提取码|密码|访问码)\s*(?:[：:=]\s*)?([a-z0-9]{2,12})(?![a-z0-9])/gi;
+const QUARK_PASSWORD_PATTERN = /(?:提取码|密码|访问码)\s*(?:[为是]\s*)?(?:[：:=]\s*)?([a-z0-9]{2,12})(?![a-z0-9])/gi;
 
 const BY669_BASE = "https://by669.org";
 
@@ -135,7 +138,7 @@ function createResourceAccessError(issue) {
 }
 
 function isWpzyLoginPage(html) {
-    return /<title\b[^>]*>\s*(?:用户登录|用户登陆)(?:\s*[-|][^<]*)?\s*<\/title>|<form\b[^>]*action=["'][^"']*user-login(?:\.htm|[?"'])/i.test(html);
+    return /<title\b[^>]*>\s*(?:用户登录|用户登陆)(?:\s*[-|][^<]*)?\s*<\/title>|<form\b[^<>]*action=["'][^"'<>]*user-login(?:\.htm|[?"'])/i.test(html);
 }
 
 function isWpzyRestrictedPage(html) {
@@ -154,7 +157,7 @@ function assertWpzyReadOnlyUrl(value) {
 }
 
 export function isValidQuarkPassword(value) {
-    return /^[a-z0-9]{2,12}$/i.test(value) && !/^https?$/i.test(value);
+    return /^[a-z0-9]{2,12}$/i.test(value) && !/^(?:https?|none|null|undefined|please|www)$/i.test(value);
 }
 
 function collectQuarkPasswordParams(params, passwords) {
@@ -195,10 +198,10 @@ export function parseQuarkUrl(rawUrl) {
         // source must never become a different valid share after normalization.
         const rawPath = absoluteUrl.match(/^https?:\/\/[^/?#]+(\/[^?#]*)?/i)?.[1];
         if (rawPath !== url.pathname) return null;
-        const token = url.pathname.match(/^\/s\/([^/]+)$/i)?.[1];
+        const token = url.pathname.match(/^\/s\/([^/]+)\/?$/i)?.[1];
         if (!isQuarkShareId(token)) return null;
         return {
-            url: `${url.origin}${url.pathname}`,
+            url: `${url.origin}${url.pathname.replace(/\/$/, "")}`,
             ...extractQuarkPasswordFromUrl(url)
         };
     } catch {
@@ -443,7 +446,14 @@ function createResourceTitlePattern(name) {
 // "庆余年1-2季", "鱿鱼游戏S03", "庆余年Ⅱ" (NFKC: "ii"). For a movie the same
 // suffix names a sequel, so only series accept it; a numbered subtitle such
 // as "斗破苍穹4：逃亡" is another work either way.
-const RESOURCE_SEASON_SUFFIX_PATTERN = /^(?:s\d{1,2}(?:e\d{1,3})?|\d{1,2}(?:\s*[-~+]\s*\d{1,2})?(?:季|部|集)?|i{2,3}|iv)(?![\p{L}\p{N}])(?!\s*[:：])/u;
+// Sites glue the count and state to it as well: "狂飙39集全", "鱿鱼游戏3更新至06",
+// "鱿鱼游戏前3季", "狂飙更至39集", "狂飙EP01-09".
+const RESOURCE_SEASON_SUFFIX_PATTERN = /^(?:s\d{1,2}(?:e\d{1,3})?|ep?\d{1,3}|前?\d{1,2}(?:\s*[-~+]\s*\d{1,2})?(?:季|部)?|\d{1,3}(?:\s*[-~+]\s*\d{1,3})?集|前?[一二三四五六七八九十]{1,3}季|更(?:新?至)?\s*(?:第\s*)?\d{1,3}\s*集?|i{2,3}|iv)(?:(?![\p{L}\p{N}])|(?=[全共更完至]))(?!\s*[:：])/u;
+
+// A one-word Latin name ("Dark", "Lost") is an everyday word: followed by
+// another word it is part of a different title ("Dark Matter", "Lost in
+// Space"), unless that word describes the release.
+const LATIN_RELEASE_WORD_PATTERN = /^(?:s\d|season|series|ep?\d|episodes?|complete|web|blu|bd|dvd|hd|uhd|hdr|sdr|dv|dovi|dolby|remux|hevc|avc|av1|x26|h26|h\.|amzn|nf|netflix|max|hmax|hbo|dsnp|disney|atvp|bbc|hulu|proper|repack|multi|dual|aac|e?ac3|ddp?|dts|flac|truehd|atmos|mp4|mkv|extended|unrated|uncut|director|remastered|imax|internal|ch[ts]|eng?\b|english|us\b|uk\b|cn\b|part|vol|disc|tv\b|movie\b|film\b|quark|baidu|aliyun)/u;
 
 // Quality tags glued to a Han title: "长安的荔枝HDR", "繁花4K".
 const RESOURCE_QUALITY_SUFFIX_PATTERN = /^(?:hdr|uhd|hd|bd|web|dv|4k|8k|1080|2160|720)/u;
@@ -453,15 +463,21 @@ const RESOURCE_QUALITY_SUFFIX_PATTERN = /^(?:hdr|uhd|hd|bd|web|dv|4k|8k|1080|216
 const MOVIE_NUMBER_SUFFIX_PATTERN = /^[\s:：.·・_《》「」『』(（)）[\]【】–—-]*(?:第(?:[2-9]|[1-9]\d|[二三四五六七八九十]+)[部卷篇]|(?:[2-9]|[1-9]\d|i{2,3}|iv)(?:(?=国语|粤语|中字|双语|高清|蓝光|修复)|(?![\p{L}\p{N}]|\.(?!(?:19|20)\d{2}(?!\d))\d)))/u;
 
 export function createResourceTitleMatcher(names, mediaType = null) {
-    const patterns = (Array.isArray(names) ? names : [names]).map(createResourceTitlePattern).filter(Boolean);
+    const allNames = Array.isArray(names) ? names : [names];
+    // Only next to a Chinese name, which such a post would normally carry too.
+    const hasHanName = allNames.some(name => /\p{Script=Han}/u.test(String(name || "")));
+    const patterns = allNames.map(name => ({
+        pattern: createResourceTitlePattern(name),
+        singleLatinWord: hasHanName && /^\s*[\p{Script=Latin}'’]+\s*$/u.test(String(name || ""))
+    })).filter(({ pattern }) => pattern);
     if (patterns.length === 0) return () => false;
     const isWord = char => /[\p{L}\p{N}]/u.test(char || "");
-    return title => {
+    const matches = title => {
         const text = String(title || "").normalize("NFKC").toLowerCase();
         // Lazy matches and bounded context: notes run to thousands of
         // characters, and the prefix and suffix rules only look a few
         // characters either side (the longest prefix word is three).
-        for (const pattern of patterns) for (const match of text.matchAll(pattern)) {
+        for (const { pattern, singleLatinWord } of patterns) for (const match of text.matchAll(pattern)) {
             const before = text.slice(Math.max(0, match.index - 8), match.index);
             const end = match.index + match[0].length;
             const after = text.slice(end, end + 64);
@@ -471,6 +487,10 @@ export function createResourceTitleMatcher(names, mediaType = null) {
                 || RESOURCE_TITLE_PREFIX_PATTERN.test(before);
             if (!leftOk) continue;
             if (mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after)) continue;
+            if (singleLatinWord) {
+                const following = after.match(/^[\s._-]+(\p{Script=Latin}[\p{L}\p{N}.]*)/u)?.[1];
+                if (following && !LATIN_RELEASE_WORD_PATTERN.test(following)) continue;
+            }
             if (!isWord(next)) return true;
             if (mediaType === "tv" && RESOURCE_SEASON_SUFFIX_PATTERN.test(after)) return true;
             if (/\p{Script=Han}/u.test(match[0].at(-1)) && RESOURCE_QUALITY_SUFFIX_PATTERN.test(after)) return true;
@@ -483,6 +503,9 @@ export function createResourceTitleMatcher(names, mediaType = null) {
         }
         return false;
     };
+    // The year check needs the names too: see resourceTitleHasYear.
+    matches.names = allNames;
+    return matches;
 }
 
 // A resource post must name the work and be the work: "【有声书】庆余年" and
@@ -490,19 +513,32 @@ export function createResourceTitleMatcher(names, mediaType = null) {
 export function createResourceWorkMatcher(names, mediaType = null) {
     const matchesTitle = createResourceTitleMatcher(names, mediaType);
     const isNonVideo = createNonVideoCheck(names);
-    return title => matchesTitle(title) && !isNonVideo(title);
+    const matches = title => matchesTitle(title) && !isNonVideo(title);
+    matches.names = matchesTitle.names;
+    return matches;
 }
 
 // Movies need the release year, an adjacent year (posts often state the
 // local release, e.g. a December premiere shown the next year) or a covered
 // range such as "（2019-2023年）". Series threads usually state the latest
 // season's year, so any later year, or no year at all, is consistent.
-export function resourceTitleHasYear(text, releaseYear, mediaType = null, { strict = false, allowMissing = false } = {}) {
-    if (!releaseYear) return true;
+export function resourceTitleHasYear(text, releaseYear, mediaType = null, { names = [], ...options } = {}) {
+    if (!releaseYear || textHasYear(text, releaseYear, mediaType, options)) return true;
+    // "请回答1988" (2015) and "1923" (2022) carry a number that reads like a
+    // year. Judge the rest of the text without the name; the text as a whole
+    // came first because a film may be named after its own year.
+    const dated = names.filter(name => /(?:19|20)\d{2}/.test(String(name || "")));
+    if (dated.length === 0) return false;
+    const rest = dated.reduce((value, name) => value.replace(createResourceTitlePattern(name), " "),
+        String(text || "").normalize("NFKC").toLowerCase());
+    return textHasYear(rest, releaseYear, mediaType, options);
+}
+
+function textHasYear(text, releaseYear, mediaType, { strict = false, allowMissing = false } = {}) {
     // Share tokens, resolutions ("1920x1080") and bitrates are not years.
     const value = String(text || "")
         .replace(/https?:\/\/\S+|(?:pan|drive)\.quark\.cn\/s\/\S+/giu, " ")
-        .replace(/\d{3,4}\s*[x×*]\s*\d{3,4}|\d+\s*kbps/giu, " ");
+        .replace(/\d{3,4}\s*[x×*]\s*\d{3,4}|(?<!\d)\d{2,6}\s*kbps/giu, " ");
     const year = Number(releaseYear);
     const tolerance = strict ? 0 : 1;
     for (const range of value.matchAll(/(?:^|\D)((?:19|20)\d{2})\s*(?:-|–|—|~|～|至|到)\s*((?:19|20)\d{2})(?!\d)/gu)) {
@@ -572,6 +608,12 @@ async function fetchResourcePageText(resourceUrl, referer = `${BY669_BASE}/`, de
     return { text, sourceUrl: safeResourceUrl };
 }
 
+// The opening of a post as plain text: enough to find the film's year without
+// reading a long thread.
+function stripPostMarkup(html) {
+    return html.slice(0, 6000).replace(/<[^<>]{0,2048}>/g, " ");
+}
+
 async function fetchBy669Resources(query, deadline = null, releaseYear = "", mediaType = null, titleMatcher = null) {
     // By669 full-text search with an appended year takes several seconds
     // longer and returns the same threads, so filter the year locally.
@@ -604,10 +646,16 @@ async function fetchBy669Resources(query, deadline = null, releaseYear = "", med
         if (!resourceId || resourceId.length > 200) continue;
 
         const title = item.attributes.title.trim().slice(0, 300);
-        if (!matchesTitle(title) || !resourceTitleHasYear(title, releaseYear, mediaType)) continue;
-
+        if (!matchesTitle(title)) continue;
         const firstPostId = item.relationships?.firstPost?.data?.id;
-        const firstPost = item.attributes.commentCount === 1 && isId(firstPostId) ? posts.get(String(firstPostId)) : undefined;
+        const post = isId(firstPostId) ? posts.get(String(firstPostId)) : undefined;
+        // A film thread often leaves the year out of its title and states it
+        // in the post. A title that names another year is still another film.
+        const names = matchesTitle.names;
+        if (!resourceTitleHasYear(title, releaseYear, mediaType, { names })
+            && !(post && resourceTitleHasYear(title, releaseYear, mediaType, { names, allowMissing: true })
+                && resourceTitleHasYear(stripPostMarkup(post), releaseYear, mediaType, { names, strict: true }))) continue;
+        const firstPost = item.attributes.commentCount === 1 ? post : undefined;
         resources.push({
             title,
             url: `${BY669_BASE}/d/${encodeURIComponent(resourceId)}`,
@@ -666,7 +714,7 @@ function parseWpzysResources(html, query, releaseYear = "", mediaType = null, ma
 
         if (!title) continue;
         hasResultItems = true;
-        if (!matchesTitle(collapseHanSpaces(title)) || !resourceTitleHasYear(title, releaseYear, mediaType)) continue;
+        if (!matchesTitle(collapseHanSpaces(title)) || !resourceTitleHasYear(title, releaseYear, mediaType, { names: matchesTitle.names })) continue;
         if (!isQuarkResourceText(block)) continue;
 
         seenUrls.add(url);
@@ -772,9 +820,6 @@ function extractZuidouyinSections(html) {
 async function fetchZuidouyinPosts(query, deadline, releaseYear, mediaType = null, titleMatcher = null) {
     const normalizedQuery = compactSearchText(query);
     if (!normalizedQuery) return [];
-    // Share tokens may contain digits that look like a year; only prose counts.
-    const hasYear = value => resourceTitleHasYear(value, releaseYear, mediaType);
-
     const url = new URL(ZUIDOUYIN_BASE);
     url.searchParams.set("rest_route", "/wp/v2/posts");
     // Titles state years as ranges such as "2017-2026", which a year search
@@ -797,6 +842,8 @@ async function fetchZuidouyinPosts(query, deadline, releaseYear, mediaType = nul
     const posts = JSON.parse(await readTextWithLimit(response));
     if (!Array.isArray(posts)) throw createHttpError("Zuidouyin returned an invalid response", 502);
     const namesWork = await (titleMatcher || createResourceWorkMatcher(query, mediaType));
+    // Share tokens may contain digits that look like a year; only prose counts.
+    const hasYear = value => resourceTitleHasYear(value, releaseYear, mediaType, { names: namesWork.names });
 
     const matches = new Map();
     for (const post of posts.slice(0, ZUIDOUYIN_SEARCH_PAGE_SIZE)) {
@@ -863,7 +910,7 @@ function parseChannelPosts(html, channel, matchesTitle, releaseYear, mediaType) 
         const lines = text.split(/<br\b[^<>]*>/i).slice(0, 4).map(line => stripInlineHtml(line).trim()).filter(Boolean);
         const title = channelPostTitle(lines[0] || "");
         if (!title || /壁纸|更新目录|资源目录|预告片|解说|混剪/.test(title)
-            || !matchesTitle(title) || !resourceTitleHasYear(lines.slice(0, 3).join(" "), releaseYear, mediaType)
+            || !matchesTitle(title) || !resourceTitleHasYear(lines.slice(0, 3).join(" "), releaseYear, mediaType, { names: matchesTitle.names })
             || !collectQuarkUrls(text, 1).length) continue;
         posts.push({ id, title, url: `https://t.me/s/${channel}/${id}`, isQuark: true, source: "quarkChannel", text });
     }
@@ -891,13 +938,13 @@ async function fetchChannelSearch(channel, query, deadline) {
 // Searches every channel at once. A channel that fails is skipped; the source
 // fails only when none answered.
 async function fetchQuarkChannelPosts(query, deadline, releaseYear, mediaType, titleMatcher, channels = DEFAULT_QUARK_CHANNELS) {
-    const matchesTitle = await titleMatcher;
     // Three at a time: the scan already has other providers in flight, and a
     // request that waits for a free connection loses its timeout to the queue.
     const results = new Array(channels.length);
     await forEachWithConcurrency(channels, CHANNEL_SEARCH_CONCURRENCY, async (channel, index) => {
         try {
-            results[index] = { status: "fulfilled", value: parseChannelPosts(await fetchChannelSearch(channel, query, deadline), channel, matchesTitle, releaseYear, mediaType) };
+            const html = await fetchChannelSearch(channel, query, deadline);
+            results[index] = { status: "fulfilled", value: parseChannelPosts(html, channel, await titleMatcher, releaseYear, mediaType) };
         } catch (reason) {
             results[index] = { status: "rejected", reason };
         }
@@ -1213,8 +1260,8 @@ export async function getResourceTitleAliases(query, identity, env, ctx) {
     const path = `/${identity.mediaType}/${identity.id}`;
     const [detail, alternatives] = await Promise.allSettled([
         // Same request as the detail page, so it is normally a cache hit.
-        fetchTmdbJson(path, { language: "zh-CN", append_to_response: "external_ids,credits" }, env, ctx, { deadline }),
-        fetchTmdbJson(`${path}/alternative_titles`, {}, env, ctx, { deadline })
+        fetchTmdbJson(path, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND }, env, ctx, { deadline, retries: 1, backup: false }),
+        fetchTmdbJson(`${path}/alternative_titles`, {}, env, ctx, { deadline, retries: 1, backup: false })
     ]);
     const names = [];
     if (detail.status === "fulfilled") {
@@ -1246,7 +1293,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     query = queryCheck.value;
 
     const channelEnabled = env.QUARK_CHANNEL_SEARCH === "1";
-    const keyForGeneration = epoch => new Request(`https://resource-search-v19-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
+    const keyForGeneration = epoch => new Request(`https://resource-search-v20-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
     let cacheKey = keyForGeneration(generation);
     const invalidateSession = () => sessionState(generation, true).catch(async error => {
         logEvent("warn", "wpzy_cache_revocation_failed", { error: logErrorMessage(error) });
@@ -1291,20 +1338,31 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         wpzysSearch.then(releaseWpzysSlot, error => {
             if (error?.resourceIssue !== "login_required") releaseWpzysSlot();
         });
-        const [by669Result, zuidouyinResult, channelResult] = await Promise.allSettled([
-            fetchBy669Resources(query, deadline, identity.year, identity.mediaType, titleMatcher),
-            fetchZuidouyinPosts(query, deadline, identity.year, identity.mediaType, titleMatcher),
-            channelEnabled ? fetchQuarkChannelPosts(query, deadline, identity.year, identity.mediaType, titleMatcher, getQuarkChannels(env)) : null
-        ]);
-        const by669Posts = by669Result.value ?? [];
-        const by669Details = preferDistinctTitles(by669Posts);
-        // Whatever WPZY returns, selectResourceDetails keeps these first By669
-        // threads (WPZY takes at most RESOURCE_MAX_WPZY_DETAIL_PAGES), so their
-        // pages can start now, once the finished searches released connections.
+        // The other searches hold their connections the same way, so By669's
+        // threads open as soon as By669 answers instead of after the slowest
+        // channel, without ever crowding out a search that is still running.
+        const holding = (lanes, search) => {
+            const releases = Array.from({ length: lanes }, () => slots.reserve());
+            return search.finally(() => releases.forEach(release => release()));
+        };
         const started = new Map();
-        for (const entry of by669Details.slice(0, RESOURCE_MAX_DETAIL_PAGES - RESOURCE_MAX_WPZY_DETAIL_PAGES)) {
-            if (!isPrefetchedResource(entry)) started.set(entry, slots.run(() => fetchResourceDetail(entry, deadline, wpzySession)));
-        }
+        const by669Search = fetchBy669Resources(query, deadline, identity.year, identity.mediaType, titleMatcher).then(posts => {
+            const details = preferDistinctTitles(posts);
+            // Whatever WPZY returns, selectResourceDetails keeps these first By669
+            // threads (WPZY takes at most RESOURCE_MAX_WPZY_DETAIL_PAGES).
+            for (const entry of details.slice(0, RESOURCE_MAX_DETAIL_PAGES - RESOURCE_MAX_WPZY_DETAIL_PAGES)) {
+                if (!isPrefetchedResource(entry)) started.set(entry, slots.run(() => fetchResourceDetail(entry, deadline, wpzySession)));
+            }
+            return { posts, details };
+        });
+        const channels = channelEnabled ? getQuarkChannels(env) : [];
+        const [by669Result, zuidouyinResult, channelResult] = await Promise.allSettled([
+            by669Search,
+            holding(1, fetchZuidouyinPosts(query, deadline, identity.year, identity.mediaType, titleMatcher)),
+            channelEnabled ? holding(Math.min(CHANNEL_SEARCH_CONCURRENCY, channels.length),
+                fetchQuarkChannelPosts(query, deadline, identity.year, identity.mediaType, titleMatcher, channels)) : null
+        ]);
+        const { posts: by669Posts = [], details: by669Details = [] } = by669Result.value ?? {};
         const [wpzysResult] = await Promise.allSettled([wpzysSearch]);
 
         const providerResults = Object.entries({

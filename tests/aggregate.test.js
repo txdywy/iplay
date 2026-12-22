@@ -340,11 +340,20 @@ test('a stalled or failing index is a gateway error that is not cached', async t
     const keys = [...world.cache.entries.keys()];
     assert.ok(!keys.some(key => key.startsWith('https://aggregate-search-')), 'no search result is cached');
     assert.ok(keys.some(key => key.startsWith('https://aggregate-index-down-')), 'the outage is remembered briefly');
-    assert.deepEqual(world.calls.pansou.map(url => url.searchParams.get('src')).sort(), ['all', 'tg'], 'both sources were asked at once');
+    assert.deepEqual(world.calls.pansou.map(url => url.searchParams.get('src')).sort(), ['all', 'all', 'tg', 'tg'], 'both sources were asked at once, and once more before giving up');
+});
+
+test('one brief index failure is retried without the visitor noticing', async t => {
+    const world = mockWorld(t, { pansou: [post('alive1', '测试剧 (2023)')], shares: { alive1: { title: '测试剧', entries: ['测试剧'] } }, pansouFailures: 2 });
+    t.mock.method(console, 'warn', () => {});
+    const response = await aggregate(world);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).results.length, 1);
+    assert.ok(![...world.cache.entries.keys()].some(key => key.startsWith('https://aggregate-index-down-')), 'a recovered index is not marked down');
 });
 
 test('right after the index failed, visitors are told at once; a retry still tries again', async t => {
-    const world = mockWorld(t, { pansou: [post('alive1', '测试剧 (2023)')], shares: { alive1: { title: '测试剧', entries: ['测试剧'] } }, pansouFailures: 4 });
+    const world = mockWorld(t, { pansou: [post('alive1', '测试剧 (2023)')], shares: { alive1: { title: '测试剧', entries: ['测试剧'] } }, pansouFailures: 8 });
     t.mock.method(console, 'warn', () => {});
     assert.equal((await aggregate(world)).status, 502);
     // One failing search is not enough: it might be the query itself.
@@ -593,14 +602,14 @@ test('a contradictory content year suppresses the match badge and incomplete dir
 test('index failures expire individually within the rolling cooldown window', async t => {
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
-    const world = mockWorld(t, { pansou: [], pansouFailures: 6 });
+    const world = mockWorld(t, { pansou: [], pansouFailures: 12 });
     await aggregate(world, '第一部');
     now += 80_000;
     await aggregate(world, '第二部');
     now += 80_000;
     await aggregate(world, '第二部', { extra: '&id=1&type=tv&year=2023&refresh=1' });
     assert.equal((await aggregate(world, '第三部')).status, 200);
-    assert.equal(world.calls.pansou.length, 7);
+    assert.equal(world.calls.pansou.length, 13);
 });
 
 test('inconclusive checks are described in a few fixed words', async () => {
@@ -827,4 +836,24 @@ test('a request the index refused does not count toward its shared cooldown', as
     status = 500;
     await aggregate(world, '丁剧');
     assert.ok([...world.cache.entries.keys()].some(key => key.includes('aggregate-index-down')), 'a server fault is recorded');
+});
+
+test('a film post without a year is listed only once its share names the year', async t => {
+    const extra = '&id=1&type=movie&year=2023';
+    const shares = {
+        down: { throws: true }, unread: { title: '测试片 4K', entries: ['测试片 2023'], listingDown: true },
+        right: { title: '测试片 (2023) 4K', entries: ['a.mkv'] }, bare: { title: '测试片 4K', entries: ['测试片'] },
+        remake: { title: '测试片 (1999)', entries: ['测试片'] }
+    };
+    const world = mockWorld(t, { pansou: Object.keys(shares).map(id => post(id, '测试片 4K')), shares });
+    t.mock.method(console, 'warn', () => {});
+    const first = await (await aggregate(world, '测试片', { extra })).json();
+    assert.deepEqual(first.results.map(item => item.url.split('/').at(-1)), ['right']);
+    assert.equal(first.meta.unchecked, 2, 'shares that did not answer wait for the next check');
+    assert.equal(first.meta.hidden.year_unconfirmed, 2);
+    shares.down = { title: '测试片 2023', entries: ['a.mkv'] };
+    shares.unread.listingDown = false;
+    const resumed = await (await aggregate(world, '测试片', { extra: `${extra}&resume=1` })).json();
+    assert.deepEqual(resumed.results.map(item => item.url.split('/').at(-1)).sort(), ['down', 'right', 'unread']);
+    assert.equal(resumed.meta.unchecked, 0);
 });

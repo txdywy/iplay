@@ -17,6 +17,7 @@ import {
     withInFlight
 } from './core.js';
 import {
+    TMDB_DETAIL_APPEND,
     fetchTmdbJson,
     getTmdbAuth,
     getTmdbYear,
@@ -90,7 +91,7 @@ async function handlePosterSearchUncoalesced(title, year, env, ctx, { refresh = 
 async function tryTmdbForPoster(title, year, env, ctx, deadline = null, { refreshCache = false, identity = {} } = {}) {
     if (identity.tmdbId) {
         const data = await fetchTmdbJson(`/${identity.mediaType}/${identity.tmdbId}`, {
-            language: "zh-CN", append_to_response: "external_ids,credits"
+            language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND
         }, env, ctx, { deadline, refreshCache });
         const detail = normalizeTmdbDetail(data, identity.mediaType);
         if (identity.imdbId && detail.imdbId && identity.imdbId !== detail.imdbId) return null;

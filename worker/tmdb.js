@@ -30,6 +30,7 @@ import {
     validateRequiredText,
     withInFlight
 } from './core.js';
+import { isOvershadowedMatch } from '../js/match.js';
 import {
     extractDoubanAliasQueries,
     fetchDoubanAliasCandidates
@@ -45,6 +46,10 @@ const TMDB_POSTER_SIZE = "w500";
 // keeps only these (see slimTmdbPayload), so the two cannot drift apart.
 const TMDB_DETAIL_CAST_LIMIT = 8;
 
+// Every detail lookup asks for the same parts, so the page, the synopsis, the
+// posters, the resource aliases and the scheduled refresh share one cached answer.
+export const TMDB_DETAIL_APPEND = "external_ids,credits,recommendations";
+
 const TMDB_WRITER_JOBS = new Set(["Writer", "Screenplay", "Story"]);
 
 const TMDB_CREDIT_JOBS = new Set(["Director", ...TMDB_WRITER_JOBS]);
@@ -52,6 +57,8 @@ const TMDB_CREDIT_JOBS = new Set(["Director", ...TMDB_WRITER_JOBS]);
 const SEARCH_MAX_ATTEMPTS = 6;
 
 const SEARCH_MAX_RESULTS = 20;
+
+const DOUBAN_ALIAS_TIMEOUT_MS = 2500;
 
 export const SEARCH_MAX_ALIAS_QUERIES = 2;
 
@@ -186,6 +193,49 @@ function toNonNegativeInteger(value) {
     return Number.isSafeInteger(numericValue) && numericValue >= 0 ? numericValue : null;
 }
 
+// TMDB's fixed genre ids with its zh-CN names. Lists answer with ids only.
+const TMDB_GENRE_NAMES = new Map(Object.entries({
+    28: "动作", 12: "冒险", 16: "动画", 35: "喜剧", 80: "犯罪", 99: "纪录", 18: "剧情", 10751: "家庭",
+    14: "奇幻", 36: "历史", 27: "恐怖", 10402: "音乐", 9648: "悬疑", 10749: "爱情", 878: "科幻",
+    10770: "电视电影", 53: "惊悚", 10752: "战争", 37: "西部", 10759: "动作冒险", 10762: "儿童",
+    10763: "新闻", 10764: "真人秀", 10765: "Sci-Fi & Fantasy", 10766: "肥皂剧", 10767: "脱口秀",
+    10768: "War & Politics"
+}).map(([id, name]) => [Number(id), name]));
+const TMDB_RECOMMENDATION_LIMIT = 12;
+
+// Works TMDB suggests to people who liked this one. Only entries a card can
+// show: a poster, a title and enough ratings to rank by.
+function normalizeTmdbRecommendations(data, type) {
+    if (!Array.isArray(data.recommendations?.results)) return [];
+    const seen = new Set([`${type}:${data.id}`]);
+    const works = [];
+    for (const item of data.recommendations.results.filter(isObject)) {
+        const mediaType = item.media_type === "movie" || item.media_type === "tv" ? item.media_type : type;
+        const id = toSafeTmdbId(item.id);
+        const title = getTmdbTitle(item, mediaType);
+        const poster = tmdbImage(item.poster_path, "w342");
+        const key = `${mediaType}:${id}`;
+        if (!id || !title || !poster || item.adult === true || seen.has(key)
+            || !(toFiniteMetric(item.vote_count, 0) >= 5)) continue;
+        seen.add(key);
+        works.push({
+            id,
+            mediaType,
+            title,
+            originalTitle: getTmdbOriginalTitle(item, mediaType),
+            year: getTmdbYear(item, mediaType),
+            poster,
+            summary: typeof item.overview === "string" ? item.overview.slice(0, 160) : "",
+            genres: Array.isArray(item.genre_ids) ? item.genre_ids.map(genre => TMDB_GENRE_NAMES.get(genre)).filter(Boolean) : [],
+            originalLanguage: typeof item.original_language === "string" ? item.original_language : null,
+            tmdbRating: toFiniteMetric(item.vote_average),
+            tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(item.vote_count, 0)))
+        });
+        if (works.length === TMDB_RECOMMENDATION_LIMIT) break;
+    }
+    return works;
+}
+
 function normalizeTmdbSeasons(data, type) {
     if (type !== "tv" || !Array.isArray(data.seasons)) return [];
 
@@ -265,7 +315,8 @@ export function normalizeTmdbDetail(data, type) {
         tmdbRating: toFiniteMetric(data.vote_average),
         tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(data.vote_count, 0))),
         imdbId: typeof data.external_ids?.imdb_id === "string" ? data.external_ids.imdb_id : null,
-        popularity: Math.max(0, toFiniteMetric(data.popularity, 0))
+        popularity: Math.max(0, toFiniteMetric(data.popularity, 0)),
+        recommendations: normalizeTmdbRecommendations(data, type)
     };
 }
 
@@ -295,8 +346,19 @@ function isValidTmdbPayload(path, data, params = {}) {
 function slimTmdbPayload(path, data) {
     if (/^\/(?:movie|tv)\/\d+$/.test(path)) {
         if (!isObject(data.credits) || !Array.isArray(data.credits.cast) || !Array.isArray(data.credits.crew)) return data;
+        const recommendations = Array.isArray(data.recommendations?.results) ? data.recommendations.results : [];
         return {
             ...data,
+            recommendations: {
+                results: recommendations.filter(isObject).slice(0, TMDB_RECOMMENDATION_LIMIT + 8).map(item => ({
+                    id: item.id, media_type: item.media_type, adult: item.adult, title: item.title, name: item.name,
+                    original_title: item.original_title, original_name: item.original_name,
+                    release_date: item.release_date, first_air_date: item.first_air_date, poster_path: item.poster_path,
+                    overview: typeof item.overview === "string" ? item.overview.slice(0, 160) : "",
+                    genre_ids: item.genre_ids, original_language: item.original_language,
+                    vote_average: item.vote_average, vote_count: item.vote_count
+                }))
+            },
             credits: {
                 cast: data.credits.cast.filter(isObject).slice(0, TMDB_DETAIL_CAST_LIMIT),
                 crew: data.credits.crew.filter(person => isObject(person) && TMDB_CREDIT_JOBS.has(person.job))
@@ -324,6 +386,68 @@ export async function fetchTmdbJson(path, params, env, ctx, options = {}) {
     });
     const inFlightKey = `tmdb:${keyUrl.toString()}:${options.refreshCache ? "refresh" : "cached"}`;
     return withInFlight(ctx, inFlightKey, () => fetchTmdbJsonUncoalesced(path, params, env, ctx, options));
+}
+
+// TMDB counts requests per client address, and a Worker shares its outgoing
+// addresses with every other Worker in the same data centre: a 429 (or a brief
+// 5xx) usually says nothing about this site's own traffic and is gone a moment
+// later. Ask again after a short pause before the visitor sees a failure.
+const TMDB_RETRY_DELAYS_MS = [300, 900];
+const TMDB_RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+const TMDB_RETRY_MIN_REMAINING_MS = 1500;
+
+// The last good answer outlives its day in the cache for exactly this case: a
+// slightly old title beats "service unavailable".
+const TMDB_BACKUP_SECONDS = 14 * 24 * 3600;
+
+function tmdbBackupKey(cacheKey) {
+    return new Request(`https://tmdb-backup-v1-cache.local/?u=${encodeURIComponent(cacheKey.url)}`);
+}
+
+async function readTmdbBackup(cacheKey, path, params) {
+    const cached = await serveCachedJson(tmdbBackupKey(cacheKey));
+    const data = cached ? await readJsonWithLimit(cached).catch(() => null) : null;
+    return data && isValidTmdbPayload(path, data, params) ? data : null;
+}
+
+function tmdbRetryDelayMs(response, attempt) {
+    const planned = TMDB_RETRY_DELAYS_MS[attempt];
+    const requested = Number(response?.headers.get("retry-after"));
+    // Jitter keeps parallel lookups from returning in step.
+    return Math.max(planned, Number.isFinite(requested) ? requested * 1000 : 0) + Math.random() * 100;
+}
+
+async function fetchTmdbWithRetry(url, headers, { deadline, retries = TMDB_RETRY_DELAYS_MS.length } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+        let response = null;
+        let failure = null;
+        try {
+            response = await fetchUpstream(
+                url,
+                // This compatibility target forwards Authorization when following
+                // cross-origin redirects. TMDB API responses must come from this
+                // exact endpoint, never a destination chosen by a Location header.
+                { headers, redirect: "manual" },
+                remainingDeadlineMs(deadline, UPSTREAM_TIMEOUT_MS)
+            );
+        } catch (error) {
+            // A timeout carries a status and has used up the time for another try.
+            if (error?.status) throw error;
+            failure = error;
+        }
+        const retryable = failure !== null || TMDB_RETRY_STATUSES.has(response.status);
+        if (!retryable || attempt >= retries) {
+            if (failure) throw failure;
+            return response;
+        }
+        const delay = tmdbRetryDelayMs(response, attempt);
+        if (remainingDeadlineMs(deadline, UPSTREAM_TIMEOUT_MS) < delay + TMDB_RETRY_MIN_REMAINING_MS) {
+            if (failure) throw failure;
+            return response;
+        }
+        if (response) await releaseUpstreamResponse(response);
+        await new Promise(resolve => { setTimeout(resolve, delay); });
+    }
 }
 
 async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
@@ -358,14 +482,21 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
         if (isDeadlineExpired(options.deadline)) {
             throw createHttpError("Upstream request timed out", 504);
         }
-        response = await fetchUpstream(
-            url.toString(),
-            // This compatibility target forwards Authorization when following
-            // cross-origin redirects. TMDB API responses must come from this
-            // exact endpoint, never a destination chosen by a Location header.
-            { headers, redirect: "manual" },
-            remainingDeadlineMs(options.deadline, UPSTREAM_TIMEOUT_MS)
-        );
+        let failure = null;
+        try {
+            response = await fetchTmdbWithRetry(url.toString(), headers, options);
+        } catch (error) {
+            failure = error;
+        }
+        if (options.backup !== false && (failure || TMDB_RETRY_STATUSES.has(response.status))) {
+            const backup = await readTmdbBackup(cacheKey, path, params);
+            if (backup) {
+                if (response) await releaseUpstreamResponse(response);
+                logEvent("warn", "tmdb_backup_served", { status: response?.status || null });
+                return backup;
+            }
+        }
+        if (failure) throw failure;
     }
 
     // Gate on HTTP status before parsing: gateways commonly return HTML or an
@@ -377,8 +508,11 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
             await deleteCachedResponse(cacheKey);
             return fetchTmdbJsonUncoalesced(path, params, env, ctx, { ...options, refreshCache: true });
         }
-        throw createHttpError(`TMDB HTTP ${response.status}`, response.status,
+        const error = createHttpError(`TMDB HTTP ${response.status}`, response.status,
             response.status === 404 ? "TMDB resource not found" : "TMDB unavailable");
+        // Lets the page say "TMDB is limiting requests" instead of "outage".
+        if (response.status === 429) error.publicCode = "tmdb_rate_limited";
+        throw error;
     }
 
     let data;
@@ -417,6 +551,14 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
                 "Cache-Control": `public, max-age=${empty ? 3600 : 86400}`
             }
         });
+        if (!empty && options.backup !== false) {
+            scheduleCachePut(ctx, tmdbBackupKey(cacheKey), new Response(JSON.stringify(data), {
+                headers: {
+                    "Content-Type": "application/json;charset=UTF-8",
+                    "Cache-Control": `public, max-age=${TMDB_BACKUP_SECONDS}`
+                }
+            }));
+        }
         scheduleCachePut(ctx, cacheKey, cacheResponse);
     }
 
@@ -485,7 +627,7 @@ function parseChineseNumber(value) {
 function extractSearchSeason(text) {
     // A bare "s" marker must not be part of a Latin word or possessive ("Ocean's 8"),
     // while Chinese titles commonly put the marker directly after the title ("庆余年S02").
-    const match = text.match(/(?:(?:(?<![\p{L}\p{N}'’])|(?<=\p{Script=Han}))(?:s|season)\s*0*(\d{1,2})(?:\s*e\d{1,3})?\b|第\s*([0-9一二三四五六七八九十百两]+)\s*季)/iu);
+    const match = text.match(/(?:(?:(?<![\p{L}\p{N}'’])|(?<=\p{Script=Han}))(?:s|season)\s*0*(\d{1,2})(?:\s*e\d{1,3})?\b|第\s*([0-9一二三四五六七八九十百两]+)\s*[季期])/iu);
     if (match) {
         const value = parseChineseNumber(match[1] || match[2]);
         return value && value <= 99 ? { value, match: match[0] } : { value: null, match: "" };
@@ -502,6 +644,13 @@ function extractSearchSeason(text) {
 }
 
 function extractSearchYear(text) {
+    // "1986版西游记" and "西游记86版" name an edition by its year.
+    const edition = text.match(/(?<!\d)((?:19|20)\d{2}|\d{2})\s*年?\s*版/u);
+    if (edition && text.trim() !== edition[0]) {
+        const digits = edition[1];
+        const value = digits.length === 4 ? digits : `${Number(digits) > 40 ? 19 : 20}${digits}`;
+        return { value, match: edition[0] };
+    }
     const matches = [...text.matchAll(/(?:^|[^\d])((?:19|20)\d{2})(?=$|[^\d])/gu)];
     const match = matches.at(-1);
     if (!match || text.trim() === match[1]) return { value: null, match: "" };
@@ -645,6 +794,26 @@ export function scoreSearchText(query, candidate) {
     return Math.min(0.9, editSimilarity(normalizedQuery, normalizedCandidate) * 0.9);
 }
 
+// scoreSearchText ignores texts under three characters because short names
+// match too much. A two-character Chinese query that opens a title is how
+// people abbreviate it, though: "甄嬛" for 甄嬛传, "哪吒" for 哪吒之魔童闹海.
+function scoreShortHanPrefix(query, candidate) {
+    const prefix = compactSearchText(query);
+    if (!/^\p{Script=Han}{2}$/u.test(prefix)) return 0;
+    const title = compactSearchText(candidate);
+    return title.length > prefix.length && title.startsWith(prefix) ? 0.72 + (prefix.length / title.length) * 0.24 : 0;
+}
+
+// "流浪地球3" while TMDB only knows the first two films: the number asks for
+// another film (or a season), so the closest title is a suggestion.
+function asksForAnotherWork(query, titles) {
+    const asked = compactSearchText(query);
+    return titles.some(title => {
+        const name = compactSearchText(title);
+        return name && asked.startsWith(name) && /^\d{1,2}$/.test(asked.slice(name.length));
+    });
+}
+
 function createSearchTextScorer() {
     // Re-ranking after a fallback must re-evaluate identity and intent, but
     // the same query/title pair always has the same text score. Keep only
@@ -686,13 +855,17 @@ function scoreTmdbCandidate(item, intent, sourceIndex = 0, strategy = "direct", 
 
     for (const query of intent.matchQueries) {
         for (const [field, value] of [["title", title], ["originalTitle", originalTitle]]) {
-            const score = scoreText(query, value);
+            const score = scoreText(query, value) || scoreShortHanPrefix(query, value);
             if (score > bestScore) {
                 bestScore = score;
                 bestMethod = score === 1 ? `${field}-exact` : score >= 0.72 ? `${field}-contains` : `${field}-fuzzy`;
                 matchedQuery = query;
             }
         }
+    }
+
+    if (bestScore < 1 && asksForAnotherWork(matchedQuery, [title, originalTitle])) {
+        bestScore = Math.min(bestScore, 0.8);
     }
 
     const candidateYear = getTmdbYear(item);
@@ -759,7 +932,12 @@ function rankTmdbCandidates(entries, intent, scoreText = scoreSearchText) {
             match: entry.match || scoreTmdbCandidate(normalizedItem, scoringIntent, sourceIndex, entry.strategy || "direct", scoreText)
         };
         const existing = unique.get(key);
-        if (!existing || candidate.match?.score > existing.match?.score) unique.set(key, candidate);
+        // A second-language pass may be what matches ("Parasite"), but the
+        // visitor reads the first, Chinese, title and summary.
+        if (!existing) unique.set(key, candidate);
+        else if (candidate.match && !(existing.match?.score >= candidate.match.score)) {
+            unique.set(key, { ...candidate, item: existing.item });
+        }
         sourceIndex += 1;
     }
 
@@ -880,7 +1058,7 @@ function predictTmdbFollowUp(results, searchMeta) {
     if (results.length === 0 || prefersActor || searchMeta.matchScore < SEARCH_ACCEPT_SCORE) return { kind: "person" };
     const [top, second] = results;
     if (top.matchConfidence !== "high") return null;
-    if (second && top.matchScore - second.matchScore < SEARCH_CLOSE_MATCH_GAP) return null;
+    if (second && (top.matchScore - second.matchScore < SEARCH_CLOSE_MATCH_GAP || isOvershadowedMatch(results))) return null;
     return { kind: "detail", id: top.id, type: top.mediaType };
 }
 
@@ -1104,6 +1282,13 @@ export async function handleTmdbPersonSearch(query, env, ctx, options = {}) {
     }
 }
 
+// "周星驰电影" and "成龙的作品" ask for a person's works; TMDB matches the whole
+// text against names and finds nobody.
+function stripFilmographyWords(query) {
+    const name = query.replace(/\s*(?:主演|导演)?\s*的?\s*(?:所有|全部)?(?:电影|电视剧|影视作品|作品|剧集)$/u, "").trim();
+    return [...name].length >= 2 ? name : query;
+}
+
 // Takes validated inputs. `cacheable` is false when a skipped or failed lookup
 // may have hidden a better person, so browsers must ask again.
 async function buildTmdbPersonPayload(query, env, ctx, { personId, offset, limit, requestedMediaType, sort = "year" }) {
@@ -1111,6 +1296,7 @@ async function buildTmdbPersonPayload(query, env, ctx, { personId, offset, limit
     let best;
     let attempts = 0;
     let degraded = false;
+    if (!personId) query = stripFilmographyWords(query);
 
     if (personId) {
         best = {
@@ -1131,7 +1317,7 @@ async function buildTmdbPersonPayload(query, env, ctx, { personId, offset, limit
             }
             attempts += 1;
             try {
-                const data = await fetchTmdbPersonSearch(query, language, env, ctx, { deadline });
+                const data = await fetchTmdbPersonSearch(query, language, env, ctx, { deadline, backup: false });
                 if (Array.isArray(data?.results)) {
                     people.push(...data.results);
                     if (data.results.some(person => scoreTmdbPerson(query, person) >= SEARCH_ACCEPT_SCORE)) break;
@@ -1274,7 +1460,7 @@ function findSeasonSearchAlias(intent) {
 }
 
 async function resolveSeasonSearchAlias({ alias, includeMovie }, env, ctx, deadline) {
-    const detailParams = { language: "zh-CN", append_to_response: "external_ids,credits" };
+    const detailParams = { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND };
     const getTitle = type => fetchTmdbJson(
         `/${type}/${type === "tv" ? alias.id : alias.sameNameMovie.id}`,
         detailParams, env, ctx, { deadline }
@@ -1294,6 +1480,68 @@ async function resolveSeasonSearchAlias({ alias, includeMovie }, env, ctx, deadl
 
 // Callers that make their own follow-up request (the Telegram bot) opt out of
 // the page-only prefetch instead of waiting for an answer they discard.
+// Works near the top of TMDB's own order that many people rated but whose
+// titles, as answered, share nothing with the query.
+function hasUnmatchedForeignTitle(entries, ranked) {
+    const scores = new Map(ranked.map(entry => [`${entry.mediaType}:${entry.item.id}`, entry.match.score]));
+    return entries.filter(({ item }) => isValidTmdbSearchItem(item)).slice(0, 5)
+        .some(({ item }) => item.original_language && item.original_language !== "en"
+            && toFiniteMetric(item.vote_count, 0) >= 50
+            && (scores.get(`${getTmdbMediaType(item)}:${item.id}`) || 0) < SEARCH_ACCEPT_SCORE);
+}
+
+const ALTERNATIVE_TITLE_LOOKUPS = 3;
+
+async function verifyAlternativeTitles(entries, ranked, intent, env, ctx, deadline) {
+    const scores = new Map(ranked.map(entry => [`${entry.mediaType}:${entry.item.id}`, entry.match.score]));
+    const candidates = new Map();
+    for (const { item, mediaType } of entries) {
+        if (!isValidTmdbSearchItem(item, mediaType)) continue;
+        const type = getTmdbMediaType(item, mediaType);
+        const key = `${type}:${item.id}`;
+        if (candidates.has(key) || (scores.get(key) || 0) >= SEARCH_ACCEPT_SCORE) continue;
+        if (intent.mediaType && type !== intent.mediaType) continue;
+        candidates.set(key, { item, type });
+    }
+    const whole = compactSearchText(intent.originalQuery);
+    // Without its year or noise words the query names a work only together
+    // with that year; "刺激1995" as a whole is itself a title.
+    const cleaned = new Set([intent.literalTitle, intent.normalizedQuery].map(compactSearchText).filter(Boolean));
+    let failed = false;
+    // TMDB orders by relevance; among its first answers the known works matter.
+    const lookups = [...candidates.values()].slice(0, 8)
+        .sort((left, right) => toFiniteMetric(right.item.vote_count, 0) - toFiniteMetric(left.item.vote_count, 0))
+        .slice(0, ALTERNATIVE_TITLE_LOOKUPS);
+    const found = await Promise.all(lookups.map(async ({ item, type }) => {
+        try {
+            const data = await fetchTmdbJson(`/${type}/${item.id}/alternative_titles`, {}, env, ctx, { deadline, retries: 1, backup: false });
+            const titles = Array.isArray(data?.titles) ? data.titles : Array.isArray(data?.results) ? data.results : [];
+            const rightYear = !intent.year || getTmdbYear(item, type) === intent.year;
+            return titles.some(entry => {
+                const title = typeof entry?.title === "string" ? compactSearchText(entry.title) : "";
+                return title && (title === whole || (rightYear && cleaned.has(title)));
+            })
+                ? { item, mediaType: type, strategy: "alternative-title", match: {
+                    score: 0.96, confidence: "high", method: "alias-exact", strategy: "alternative-title", sourceIndex: 0
+                } }
+                : null;
+        } catch {
+            failed = true;
+            return null;
+        }
+    }));
+    return { entries: found.filter(Boolean), lookups: lookups.length, failed };
+}
+
+// The one series with exactly this name. A film of the same name makes the
+// trailing number ambiguous (a sequel or a season), so the picker decides.
+function findSoleSeriesNamed(ranked, name) {
+    const wanted = compactSearchText(name);
+    const named = ranked.filter(entry => [getTmdbTitle(entry.item), getTmdbOriginalTitle(entry.item)]
+        .some(title => compactSearchText(title) === wanted));
+    return named.length === 1 && named[0].mediaType === "tv" ? named[0] : null;
+}
+
 export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetch = true } = {}) {
     const queryCheck = validateRequiredText(query, "query");
     if (queryCheck.error) return queryCheck.error;
@@ -1325,13 +1573,19 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             attempts += 1;
 
             try {
+                // Only the visitor's own words are worth a second, longer-lived
+                // copy: one search may take a dozen of the 50 subrequests.
+                const fetchOptions = { deadline, backup: attempts === 1 };
                 const data = preloaded
                     ? await preloaded
                     : path === "/search/multi"
-                        ? await fetchTmdbSearch(searchQuery, language, env, ctx, { deadline })
-                        : await fetchTmdbTypedSearch(path.slice("/search/".length), searchQuery, language, env, ctx, params, { deadline });
+                        ? await fetchTmdbSearch(searchQuery, language, env, ctx, fetchOptions)
+                        : await fetchTmdbTypedSearch(path.slice("/search/".length), searchQuery, language, env, ctx, params, fetchOptions);
                 successfulAttempt = true;
-                if (path === "/search/multi" && !exactPerson) exactPerson = findExactTmdbActor(data.results, intent.originalQuery);
+                if (path === "/search/multi" && !exactPerson) {
+                    exactPerson = findExactTmdbActor(data.results, intent.originalQuery)
+                        || findExactTmdbActor(data.results, stripFilmographyWords(intent.originalQuery));
+                }
                 // A literal title such as "The Truman Show" is stronger evidence
                 // than type/year words inferred from the text of that title.
                 if (path === "/search/multi") {
@@ -1409,21 +1663,45 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
         // the sequel has to be looked up even when that match is confident.
         // Its request does not depend on the first answer: send both at once.
         const sequelData = intent.sequelQuery
-            ? fetchTmdbSearch(intent.sequelQuery, "zh-CN", env, ctx, { deadline })
+            ? fetchTmdbSearch(intent.sequelQuery, "zh-CN", env, ctx, { deadline, backup: false })
             : null;
         // runSearch skips this answer when the first search stops the fallback.
         sequelData?.catch(() => {});
         ranked = await runSearch("/search/multi", intent.originalQuery, "zh-CN");
+        const mainSearchFailed = lastError !== null;
         if (intent.sequelQuery) ranked = await runSearch("/search/multi", intent.sequelQuery, "zh-CN", {}, null, "sequel", sequelData);
         // Title fallbacks for a Chinese actor name only find works that mention
         // the name. Latin names keep the en-US pass: it can find the exact
         // English title of a foreign-language work.
-        const stopForActor = intent.hasCjk && Boolean(exactPerson) && !isExactTitleMatch(ranked);
-        if (ranked.length === 0 && !stopFallback && !stopForActor) {
-            ranked = await runSearch("/search/multi", intent.originalQuery, "en-US");
+        const stopForActor = () => intent.hasCjk && Boolean(exactPerson) && !isExactTitleMatch(ranked);
+        // The zh-CN answer names a foreign work only in Chinese and its own
+        // language: "Parasite" lists 寄生虫 / 기생충, which matches nothing, next to
+        // obscure films literally called Parasite. The second pass adds the
+        // title the visitor typed. For a Chinese query the useful other title
+        // is the Traditional or Taiwanese one (進擊的巨人, 寄生上流).
+        const otherLanguage = intent.hasCjk ? "zh-TW" : "en-US";
+        const missesForeignTitle = !intent.hasCjk && hasUnmatchedForeignTitle(entries, ranked);
+        if ((ranked.length === 0 || missesForeignTitle) && !stopFallback && !stopForActor()) {
+            ranked = await runSearch("/search/multi", intent.originalQuery, otherLanguage);
         }
 
-        if (isLowConfidence(ranked) && !stopFallback && !stopForActor) {
+        // TMDB also matches alternative titles ("哪吒2", "刺激1995") but does not
+        // say so: the work it returns carries another name and scores low.
+        // One round of lookups per search, as soon as there is something to check.
+        let alternativesChecked = false;
+        const matchAlternativeTitles = async () => {
+            if (alternativesChecked || stopFallback || stopForActor() || isExactTitleMatch(ranked)
+                || getSearchConfidence(getTopSearchMatch(ranked)?.score || 0) === "high") return;
+            const verified = await verifyAlternativeTitles(entries, ranked, intent, env, ctx, deadline);
+            alternativesChecked = verified.lookups > 0;
+            if (verified.failed) degraded = true;
+            if (verified.entries.length === 0) return;
+            entries.push(...verified.entries);
+            ranked = rankTmdbCandidates(entries, intent, scoreText);
+        };
+        await matchAlternativeTitles();
+
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor()) {
             for (const variant of intent.variants.slice(0, 2)) {
                 if (compactSearchText(variant) === compactSearchText(intent.originalQuery)) continue;
                 ranked = await runSearch("/search/multi", variant, "zh-CN", {}, null, "normalized");
@@ -1431,11 +1709,11 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             }
         }
 
-        if (isLowConfidence(ranked) && !stopFallback && !stopForActor) {
-            ranked = await runSearch("/search/multi", intent.normalizedQuery, "en-US", {}, null, "normalized");
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor()) {
+            ranked = await runSearch("/search/multi", intent.normalizedQuery, otherLanguage, {}, null, "normalized");
         }
 
-        if (isLowConfidence(ranked) && !stopFallback && !stopForActor && (intent.mediaType || intent.year)) {
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor() && (intent.mediaType || intent.year)) {
             const typedMediaTypes = intent.mediaType ? [intent.mediaType] : ["movie", "tv"];
             for (const mediaType of typedMediaTypes) {
                 const yearParam = intent.year
@@ -1455,9 +1733,27 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             }
         }
 
-        if (isLowConfidence(ranked) && !stopFallback && !stopForActor && intent.hasCjk && attempts < SEARCH_MAX_ATTEMPTS) {
+        // A cleaned query may have been the first to find anything.
+        await matchAlternativeTitles();
+
+        // "鱿鱼游戏2": TMDB lists seasons under the series, not as titles.
+        const numbered = !isExactTitleMatch(ranked) && getSearchConfidence(getTopSearchMatch(ranked)?.score || 0) !== "high"
+            && !stopFallback && !stopForActor() && !intent.season && !intent.year
+            ? intent.normalizedQuery.match(/^(.*[^\d\s.])\s*([2-9]|1\d)$/u) : null;
+        if (numbered && compactSearchText(numbered[1]).length >= 2) {
+            const base = numbered[1].trim();
+            if (isLowConfidence(ranked)) ranked = await runSearch("/search/multi", base, "zh-CN", {}, null, "numbered-season");
+            const series = findSoleSeriesNamed(ranked, base);
+            if (series) {
+                intent.season = Number(numbered[2]);
+                ranked = [{ ...series, match: { ...series.match, score: 0.95, confidence: "high", method: "numbered-season", strategy: "numbered-season" } }];
+            }
+        }
+
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor() && intent.hasCjk && attempts < SEARCH_MAX_ATTEMPTS) {
             try {
-                const aliasData = await fetchDoubanAliasCandidates(intent.normalizedQuery, ctx, deadline);
+                const aliasData = await fetchDoubanAliasCandidates(intent.normalizedQuery, ctx,
+                    createDeadline(remainingDeadlineMs(deadline, DOUBAN_ALIAS_TIMEOUT_MS)));
                 const aliases = extractDoubanAliasQueries(aliasData, intent.normalizedQuery, intent.year);
                 for (const alias of aliases.slice(0, SEARCH_MAX_ALIAS_QUERIES)) {
                     ranked = await runSearch("/search/multi", alias, "zh-CN", {}, null, "douban-alias");
@@ -1469,7 +1765,10 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             }
         }
 
-        if (!successfulAttempt && lastError && ranked.length === 0) {
+        // Without the main answer, "not found" would be a guess: report the
+        // outage, which the page can retry.
+        const hasResult = ranked.some(entry => entry.match.score >= SEARCH_AUTO_MATCH_SCORE);
+        if (lastError && !hasResult && (mainSearchFailed || (!successfulAttempt && ranked.length === 0))) {
             throw lastError;
         }
 
@@ -1550,7 +1849,7 @@ async function fetchNormalizedTmdbDetail(id, attemptOrder, env, ctx, { refreshCa
         try {
             const data = await fetchTmdbJson(`/${candidateType}/${id}`, {
                 language: "zh-CN",
-                append_to_response: "external_ids,credits"
+                append_to_response: TMDB_DETAIL_APPEND
             }, env, ctx, { deadline, refreshCache });
             return normalizeTmdbDetail(data, candidateType);
         } catch (e) {

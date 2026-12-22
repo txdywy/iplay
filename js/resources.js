@@ -199,10 +199,13 @@ export function mergeResourceSnapshot(previous, incoming) {
 // each group, visits matter with diminishing returns, keeping stars useful.
 export function rankResourceLinks(items, evidence) {
     return items.map(item => {
-        const { visits, starred, validity, isNew } = evidence(item);
+        const { visits, starred, validity, isNew, season } = evidence(item);
         const score = Math.min(6, Math.log2(1 + visits)) + (starred ? 4 : 0) + (validity === 'available' ? 2 : 0);
-        return { item, score, unavailable: validity === 'unavailable', isNew };
+        // Once a season is chosen, resources naming it come first; a star keeps
+        // its place beside them.
+        return { item, score, season: season === undefined ? 0 : starred ? 1 : season, unavailable: validity === 'unavailable', isNew };
     }).sort((a, b) => Number(a.unavailable) - Number(b.unavailable)
+        || b.season - a.season
         || b.score - a.score || Number(b.isNew) - Number(a.isNew))
         .map(({ item }) => item);
 }

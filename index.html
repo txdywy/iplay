@@ -26,7 +26,7 @@
     <link rel="preconnect" href="https://image.tmdb.org">
     <link rel="preload" as="image" href="./assets/cinema-small.webp" media="not all and (min-width: 40rem)" fetchpriority="high">
     <link rel="preload" as="image" href="./assets/cinema.webp" media="(min-width: 40rem)" fetchpriority="high">
-    <link href="./css/output.css?v=1.0.99" rel="stylesheet">
+    <link href="./css/output.css?v=1.1.0" rel="stylesheet">
     <link rel="preconnect" href="https://iplayw.hackx64.eu.org" crossorigin>
     <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap">
     <link rel="stylesheet" media="print" data-deferred-style href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&display=swap">
@@ -174,7 +174,7 @@
                             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4V5Z"></path></svg>
                             <span>收藏</span>
                         </button>
-                        <button type="button" data-share-current class="ui-button" aria-label="分享，复制影视链接">
+                        <button type="button" data-share-current class="ui-button" aria-label="分享影视链接">
                             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 13a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7m2.4 4.6a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"></path></svg>
                             分享
                         </button>
@@ -268,6 +268,9 @@
                         <button type="button" class="res-filter-btn" data-resource-filter="available" aria-pressed="false">已核验可用</button>
                         <button type="button" class="res-filter-btn" data-resource-filter="starred" aria-pressed="false">星标</button>
                     </div>
+                    <label id="seasonPicker" class="res-season" hidden>想看
+                        <select id="seasonSelect"></select>
+                    </label>
                 </div>
                 <div id="resourcesNotice" class="hidden" role="status" aria-live="polite" aria-atomic="true"></div>
                 <section aria-labelledby="quarkHeading" class="quark-panel card res-col res-quark">
@@ -356,6 +359,12 @@
                     <div id="aggregateActions" class="agg-actions"></div>
                 </section>
             </section>
+
+            <section id="moreWorks" aria-labelledby="moreWorksHeading" class="more-works" hidden>
+                <h3 id="moreWorksHeading">看完还可以看</h3>
+                <p>喜欢这部的人也在看，按你的推荐偏好排序</p>
+                <div id="moreWorksList" class="grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"></div>
+            </section>
         </div>
     </main>
 
@@ -367,6 +376,6 @@
         <span class="sources"><span>影视资料　</span>TMDB　/　中文维基百科<span>　　资源</span>　/　夸克网盘</span>
         <span id="releaseVersion">iPlay · </span>
     </footer>
-    <script type="module" src="./assets/app.min.js?v=1.0.99"></script>
+    <script type="module" src="./assets/app.min.js?v=1.1.0"></script>
 </body>
 </html>

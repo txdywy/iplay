@@ -1,25 +1,25 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.0.99';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.1.0';
 import {
     calculateRecommendationScore,
     getPreferenceSettings,
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.0.99';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.0.99';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.0.99';
-import { RELEASE_VERSION } from './release.js?v=1.0.99';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.0.99';
+} from './scorer.js?v=1.1.0';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.1.0';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.1.0';
+import { RELEASE_VERSION } from './release.js?v=1.1.0';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.1.0';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.0.99';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from './seasons.js?v=1.0.99';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.0.99';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.0.99';
+} from './match.js?v=1.1.0';
+import { formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from './seasons.js?v=1.1.0';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.1.0';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.1.0';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -117,6 +117,10 @@ const els = {
     actorSortToggle: document.getElementById('actorSortToggle'),
     jumpToResources: document.getElementById('jumpToResources'),
     resourcesSection: document.getElementById('resourcesSection'),
+    seasonPicker: document.getElementById('seasonPicker'),
+    seasonSelect: document.getElementById('seasonSelect'),
+    moreWorks: document.getElementById('moreWorks'),
+    moreWorksList: document.getElementById('moreWorksList'),
     toast: document.getElementById('toast')
 };
 
@@ -299,6 +303,13 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
     const ratingText = rating !== null && rating > 0 ? `TMDB ${formatRating(rating)} / 10` : '暂无评分';
     meta.textContent = [credit.year || '年份未知', ratingText].join(' · ');
     content.appendChild(meta);
+
+    if (credit.matchScore !== undefined) {
+        const match = document.createElement('span');
+        match.className = 'work-match tabular-nums';
+        match.textContent = `推荐 ${credit.matchScore} 分`;
+        content.appendChild(match);
+    }
 
     if (credit.character) {
         const character = document.createElement('span');
@@ -677,6 +688,27 @@ async function loadActorCandidate(candidate, query, searchId, searchOptions, { h
         }
     } finally {
         if (isActiveSearch(searchId, loadId)) setSearching(false);
+    }
+}
+
+// Browsers inside chat apps often refuse the clipboard API; the older command
+// still works there, from a selected field.
+async function copyText(text) {
+    try {
+        await globalThis.navigator.clipboard.writeText(text);
+    } catch (error) {
+        const focused = document.activeElement;
+        const field = document.createElement('textarea');
+        field.value = text;
+        field.readOnly = true;
+        field.className = 'sr-only';
+        document.body.appendChild(field);
+        field.select();
+        field.setSelectionRange(0, text.length);
+        const copied = document.execCommand('copy');
+        field.remove();
+        focused?.focus?.({ preventScroll: true });
+        if (!copied) throw error;
     }
 }
 
@@ -1755,6 +1787,35 @@ function updateResourceToolbar() {
     if (clear) clear.hidden = opened === 0;
 }
 
+// A series with several seasons shares one entry; let the visitor name the
+// season they are after, so its resources come first.
+function renderSeasonPicker() {
+    const { viewModel, requestedSeason = null } = activeDetailState || {};
+    const seasons = (viewModel?.detail?.mediaType === 'tv' ? viewModel.detail.seasons || [] : [])
+        .filter(item => item.seasonNumber > 0 && item.seasonNumber < 100);
+    els.seasonPicker.hidden = seasons.length < 2;
+    if (els.seasonPicker.hidden) return;
+    els.seasonSelect.replaceChildren(...[{ seasonNumber: '' }, ...seasons].map(({ seasonNumber, episodeCount }) => {
+        const option = document.createElement('option');
+        option.value = String(seasonNumber);
+        option.textContent = !seasonNumber ? '全部季' : `第 ${seasonNumber} 季${episodeCount ? `（${episodeCount} 集）` : ''}`;
+        return option;
+    }));
+    els.seasonSelect.value = requestedSeason ? String(requestedSeason) : '';
+}
+
+els.seasonSelect.addEventListener('change', () => {
+    if (!activeDetailState?.detailConfirmed) return;
+    const season = Number(els.seasonSelect.value) || null;
+    const { candidate, viewModel } = activeDetailState;
+    activeDetailState.requestedSeason = season;
+    pushDetailHistory(candidate, { replace: true, season });
+    setText(els.duration, describeDuration(viewModel.detail, season));
+    renderRecentWorks({ id: candidate.id, mediaType: candidate.mediaType, title: viewModel.title, season });
+    rerenderResourceLists();
+    showToast(season ? `标明第 ${season} 季的资源已排在前面` : '已恢复默认排序');
+});
+
 function rerenderResourceLists(revealFocusIn = null, starsChanged = false) {
     if (starsChanged && resourceResultState) {
         const { result, pages, preferredScanUrls, comparedWith } = resourceResultState;
@@ -1847,7 +1908,13 @@ function rankedResourceItems(items, { probeSignal, newUrls }) {
         const status = checked || item.status;
         const unavailable = Boolean(invalidResourceKey(item)) || QUARK_UNAVAILABLE_LABELS.has(status)
             || status === 'empty' || status === 'passcode_mismatch';
+        const work = activeDetailState?.viewModel;
+        const contents = id && checks?.get(quarkCheckKey({ id, password: formatQuarkCopyText(item) }))?.outcome?.detail;
         return {
+            season: activeDetailState?.requestedSeason
+                ? matchSeason([item.shareTitle, item.title, contents, item.entries?.map(entry => entry.name).join(' / '), item.sourceTitle], activeDetailState.requestedSeason,
+                    [work?.title, work?.detail?.originalTitle])
+                : undefined,
             visits: openedLinks.get(item.url) || 0,
             starred: starredLinks.has(item.url),
             validity: unavailable ? 'unavailable' : status,
@@ -2495,7 +2562,7 @@ function renderQuarkUrls(quarkUrls, newUrls, probeSignal) {
             return item.sourceTitle && item.sourceTitle !== item.title ? `来源：${item.sourceTitle}` : '';
         },
         actionLabel: item => formatQuarkCopyText(item) ? '复制提取码' : '',
-        onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
+        onAction: item => copyQuarkShare(item, copyText),
         newUrls,
         probeSignal,
         initialLimit: 6
@@ -2531,6 +2598,7 @@ function renderPreferenceFields() {
 
 function rerenderScoreWithPreferences() {
     if (lastScoreRender) renderScore(...lastScoreRender);
+    renderMoreWorks();
 }
 
 els.preferenceForm?.addEventListener('submit', event => {
@@ -2591,7 +2659,7 @@ function renderScore(data, sourceLabel) {
     const effect = item => `${item.genre}题材${item.score > 0 ? '加分' : '减分'}`;
 
     setText(els.recScore, score);
-    setText(els.scoreReason, primary ? `${preference} · ${effect(primary)}` : preference);
+    setText(els.scoreReason, !(data.rating > 0) ? '暂无评分，仅为估算' : primary ? `${preference} · ${effect(primary)}` : preference);
     const votes = data.votes > 0 ? `（${formatCount(data.votes)} 人评价）` : '';
     const basis = data.rating > 0 ? `参考 ${sourceLabel} 评分${votes}` : '暂无有效评分，使用基础估值';
     setText(els.scoreExplanation, `${basis}，结合热度和${preference}计算。`);
@@ -2623,6 +2691,30 @@ function renderScore(data, sourceLabel) {
     const label = value => labels.get(value) || value;
     renderScoreList(els.prosList, report.pros.map(label), '暂无突出亮点');
     renderScoreList(els.consList, report.cons.map(label), '暂无明显提示');
+}
+
+const MORE_WORKS_LIMIT = 6;
+
+// What to watch next: TMDB's suggestions for this title, best match to the
+// visitor's own preferences first.
+function renderMoreWorks() {
+    const { viewModel, searchId, sessionOptions } = activeDetailState || {};
+    const seen = new Set();
+    const works = (viewModel?.detail?.recommendations || [])
+        .filter(work => work?.id && work.title && !seen.has(`${work.mediaType}:${work.id}`) && seen.add(`${work.mediaType}:${work.id}`))
+        .map(work => ({
+            ...work,
+            matchScore: calculateRecommendationScore({
+                rating: work.tmdbRating, votes: work.tmdbVotes, genres: work.genres,
+                summary: work.summary, source: 'tmdb', originalLanguage: work.originalLanguage
+            }).score
+        }))
+        // Below 50 the page itself advises against watching.
+        .filter(work => work.matchScore >= 50)
+        .sort((a, b) => b.matchScore - a.matchScore)
+        .slice(0, MORE_WORKS_LIMIT);
+    els.moreWorks.hidden = works.length === 0;
+    els.moreWorksList.replaceChildren(...works.map(work => createActorCreditCard(work, work.title, searchId, sessionOptions)));
 }
 
 function createPosterContext(candidate, enrichmentQuery, viewModel, searchId, searchOptions, loadId) {
@@ -2726,6 +2818,8 @@ function renderViewModel(viewModel, posterContext, { isUpdate = false } = {}) {
     loadPoster(viewModel.posterUrl, viewModel.title, posterContext);
     renderTmdbProfile(viewModel);
     renderViewModelScore(viewModel);
+    renderSeasonPicker();
+    renderMoreWorks();
 }
 
 function focusResultHeading() {
@@ -2849,6 +2943,7 @@ function getSearchErrorMessage(error) {
         return '暂时无法连接数据服务，请检查网络或稍后重试。';
     }
     const message = error?.message || '';
+    if (error?.code === 'tmdb_rate_limited') return '影视资料库正忙';
     if (error?.status === 429) return '请求过于频繁';
     if (error?.status === 504 || /timed out|timeout/i.test(message)) return '请求超时';
     if (error?.status === 502 || error?.status === 503 || error?.status === 500) return '数据服务暂时不可用';
@@ -2861,6 +2956,7 @@ function getSearchErrorMessage(error) {
 
 function getSearchErrorHint(error) {
     if (/链接.*类型.*无效/.test(error?.message || '')) return '请重新搜索片名，确认条目后再复制分享链接。';
+    if (error?.code === 'tmdb_rate_limited') return '资料库暂时限制了请求，过几秒再试通常就能恢复。';
     if (error?.status === 429) return '请求比较频繁，请稍等片刻后再试。';
     if (error?.status === 503) return '数据服务暂时不可用，稍后重试通常即可恢复。';
     if (error?.status === 504 || /timed out|timeout|超时/i.test(error?.message || '')) {
@@ -2997,6 +3093,7 @@ const AGGREGATE_HIDDEN_LABELS = [
     ['提取码不符', ['passcode_mismatch']],
     ['非影视内容', ['not_video']],
     ['不是本作品', ['other_work']],
+    ['年份无法确认', ['year_unconfirmed']],
     ['空分享', ['empty']]
 ];
 let aggregateState = null;
@@ -3149,7 +3246,7 @@ function renderAggregate(retry, revealFocus = false) {
         sourceText: aggregateContentText,
         tags: aggregateTags,
         actionLabel: item => (formatQuarkCopyText(item) ? '复制提取码' : ''),
-        onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
+        onAction: item => copyQuarkShare(item, copyText),
         initialLimit: 6
     };
     renderLinkCards(els.aggregateList, items, options, revealFocus);
@@ -3191,7 +3288,7 @@ function renderAggregateError(retry) {
     });
 }
 
-async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false, resume = false } = {}) {
+async function loadAggregate(candidate, searchId, searchOptions, loadId, { refresh = false, resume = false, auto = false } = {}) {
     if (!els.aggregatePanel || !isActiveSearch(searchId, loadId)) return;
     const query = candidate.title || candidate.originalTitle;
     const queryKey = resourceQueryKey(candidate);
@@ -3222,13 +3319,17 @@ async function loadAggregate(candidate, searchId, searchOptions, loadId, { refre
         aggregateState = { queryKey, data, retry, fetchedAt: Date.now() };
         renderAggregate(retry);
         updateResourceToolbar();
+        // One call cannot check every candidate; finish the rest unasked, once.
+        if (!refresh && !resume && Number(data.meta?.unchecked) > 0) void retry({ resume: true, auto: true });
     } catch (error) {
         if (error?.name === 'AbortError' || !isNewest()) return;
         // A failed request must not stop the next scan retry from asking again.
         if (aggregateState) aggregateState.pendingSignal = null;
         console.debug('Aggregate search skipped:', error);
-        // Keep an earlier result if a refresh fails.
+        // Keep an earlier result if a refresh fails. A follow-up nobody asked
+        // for has nothing to report: its button is still there.
         if (aggregateState?.data) {
+            if (auto) return;
             aggregateState.error = true;
             renderAggregate(retry);
         } else renderAggregateError(retry);
@@ -3290,7 +3391,7 @@ function renderSourceShares(container, shares, posts, newUrls, signal, { emptyLa
         sourceText: item => channelLabel(item.sourceUrl || item.url)
             || (item.sourceTitle && item.sourceTitle !== item.title ? `原帖：${item.sourceTitle}` : ''),
         actionLabel: item => (formatQuarkCopyText(item) ? '复制提取码' : ''),
-        onAction: item => copyQuarkShare(item, text => globalThis.navigator.clipboard.writeText(text)),
+        onAction: item => copyQuarkShare(item, copyText),
         newUrls,
         probeSignal: signal,
         initialLimit: 6
@@ -3605,7 +3706,7 @@ async function loadCandidateDetails(candidate, query, searchId, searchOptions, {
         viewModel.posterFallbackPending = false;
         if (viewModel.failedPosterUrls.has(viewModel.posterUrl)) viewModel.posterUrl = null;
     }
-    activeDetailState = { searchId, candidate: selectedCandidate, viewModel, requestedSeason, detailConfirmed: Boolean(viewModel.detail) };
+    activeDetailState = { searchId, candidate: selectedCandidate, viewModel, requestedSeason, detailConfirmed: Boolean(viewModel.detail), sessionOptions: searchOptions };
     renderFavoriteToggle();
     const enrichmentQuery = selectedCandidate.title || selectedCandidate.originalTitle || query;
     const posterContext = createPosterContext(selectedCandidate, enrichmentQuery, viewModel, searchId, candidateOptions, loadId);
@@ -4335,8 +4436,18 @@ function resetInitialView() {
 
 document.querySelectorAll('[data-share-current]').forEach(button => {
     button.addEventListener('click', async () => {
+        // A phone's own share sheet reaches the chat apps directly.
+        if (typeof globalThis.navigator.share === 'function' && matchesMedia('(pointer: coarse)')) {
+            try {
+                await globalThis.navigator.share({ title: document.title, url: window.location.href });
+                return;
+            } catch (error) {
+                // Closing the sheet is a choice, not a failure.
+                if (error?.name === 'AbortError') return;
+            }
+        }
         try {
-            await globalThis.navigator.clipboard.writeText(window.location.href);
+            await copyText(window.location.href);
             showToast('分享链接已复制');
         } catch {
             showToast('复制失败，可直接复制浏览器地址栏分享');

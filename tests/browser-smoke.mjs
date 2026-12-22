@@ -153,7 +153,21 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
         } });
         // Read test modes at load: the page may rewrite its address (?q=) later.
         window.__smoke.actorRetry = new URL(location.href).searchParams.has('actor-retry');
+        // The page repeats a failed TMDB lookup once by itself. That repeat is
+        // part of the same attempt: it gets the same answer and is not counted.
+        const failedLookups = new Map();
         window.fetch = async (rawUrl, options = {}) => {
+            const url = String(rawUrl);
+            const failed = failedLookups.get(url);
+            failedLookups.delete(url);
+            if (failed && Date.now() - failed.at < 3000) return failed.response;
+            const response = await respond(rawUrl, options);
+            if (url.includes('/api/tmdb/') && [502, 503].includes(response.status)) {
+                failedLookups.set(url, { at: Date.now(), response: response.clone() });
+            }
+            return response;
+        };
+        const respond = async (rawUrl, options = {}) => {
             const url = new URL(rawUrl, location.href);
             window.__smoke.calls.push(url.pathname + url.search);
             window.__smoke.requestOptions.push({ path: url.pathname, refresh: url.searchParams.get('refresh'), cache: options.cache });
@@ -199,6 +213,9 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         ],
                         searchMeta: { matchScore: 1, matchedBy: 'season-alias-exact', season: direct ? 2 : null }
                     });
+                }
+                if (query === '多季剧集') {
+                    return json({ results: [{ ...candidate(query, 64841), mediaType: 'tv', year: '2016' }], searchMeta: { matchScore: 1, matchedBy: 'title-exact' } });
                 }
                 if (query === 'Friends s99') {
                     return json({
@@ -438,6 +455,13 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                             seasons: [{ seasonNumber: 2, name: '信号２', episodeCount: 8 }] }
                         : { ...candidate('The Second Signal', id), year: '2020' });
                 }
+                if (id === 64841) return json({
+                    ...candidate('多季剧集', id), mediaType: 'tv', year: '2016', genres: ['剧情'], totalSeasons: 3, totalEpisodes: 24,
+                    seasons: [1, 2, 3].map(number => ({ seasonNumber: number, name: '第 ' + number + ' 季', episodeCount: number === 3 ? 0 : 8 })),
+                    recommendations: [['推荐甲', 9.1, '喜剧'], ['推荐乙', 6.1, '恐怖'], ['片名比较长的推荐作品丙', 8.4, '剧情'], ['推荐丁', 7.9, '爱情'],
+                        ['推荐戊', 7.5, '科幻'], ['推荐己', 7.2, '悬疑'], ['推荐庚', 5.1, '恐怖']]
+                        .map(([title, rating, genre], index) => ({ ...candidate(title, 700 + index), tmdbRating: rating, genres: [genre] }))
+                });
                 if (id === 990099) return json({ error: 'TMDB entry missing' }, 404);
                 if (url.searchParams.get('season') === '99') {
                     return json({ error: '未找到第 99 季，该剧目前有 10 季。', code: 'season_not_found' }, 404);
@@ -543,7 +567,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 if (!mode) return json({ enabled: false, results: [], meta: {} });
                 if (mode === 'held') await new Promise(resolve => { window.__smoke.releaseAggregate = resolve; });
                 if ((mode === 'error-then-ok' && aggregateCalls.length === 1)
-                    || (mode === 'stale-error' && aggregateCalls.length === 2)) return json({ error: 'Aggregate search unavailable' }, 502);
+                    || (mode === 'stale-error' && aggregateCalls.length === 3)) return json({ error: 'Aggregate search unavailable' }, 502);
                 if (mode === 'pending') return json({ enabled: true, results: [], meta: { found: 8, matched: 3, unchecked: 3 } });
                 if (mode === 'thin') return json({ enabled: true, results: [], meta: { provider: 'pansou', found: 1, matched: 0, verified: 0, unknown: 0, unchecked: 0, hidden: {}, hiddenCount: 0 } });
                 if (mode === 'verified-duplicate') return json({
@@ -570,7 +594,7 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         ...(mode === 'failed-source' ? { providers: {
                             pansou: { status: 'ok' }, pansousuo: { status: aggregateCalls.length === 1 ? 'failed' : 'ok' }
                         } } : {}),
-                        unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length === 1 ? 5 : 0,
+                        unchecked: ['unchecked', 'stale-error'].includes(mode) && aggregateCalls.length <= 2 ? 5 : 0,
                         hidden: { invalid: 3, cancelled: 1, restricted: 1 }, hiddenCount: 5
                     }
                 });
@@ -639,6 +663,11 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         quarkUrls: [...cachedResources.quarkUrls, { title: 'Resumed share', url: 'https://pan.quark.cn/s/resumed' }]
                     });
                 }
+                if (window.__smoke.resourceMode === 'seasons') return json({
+                    resources: [], wpzysResources: [], zuidouyinResources: [],
+                    quarkUrls: ['多季剧集 S01 1080P', '多季剧集 高清', '多季剧集 第二季 4K', '多季剧集 1-3季']
+                        .map((title, index) => ({ title, url: 'https://pan.quark.cn/s/season-' + index }))
+                });
                 if (window.__smoke.resourceMode === 'large') return json({
                     resources: Array.from({ length: 20 }, (_, index) => ({ title: 'Source ' + index, url: 'https://by669.org/d/' + index })),
                     wpzysResources: Array.from({ length: 20 }, (_, index) => ({ title: 'Forum ' + index, url: 'https://wpzy.org/thread-' + index + '.htm' })),
@@ -1063,6 +1092,8 @@ async function runRecentWorksFlow() {
     await search('Test Movie');
     await assertSearchReady('Test Movie');
     await waitFor("!document.querySelector('#favoriteToggle').disabled && document.querySelector('#recentList a span').textContent === 'Test Movie'");
+    // The page focuses the new title on its next frame; let that happen first.
+    await nextFrames();
     await evaluate("document.querySelector('#scoreShortcut').click()");
     assert.equal(await evaluate('document.activeElement.id'), 'recommendationHeading');
     await evaluate('history.back()');
@@ -1603,6 +1634,10 @@ async function runAggregateModuleFlow() {
     await waitFor("document.querySelector('#aggregateList').textContent.includes('提取码：new1')");
     await open('unchecked', 'Test Movie');
     await waitFor("document.querySelectorAll('#aggregateList .link-item').length === 3");
+    // What one call could not check is continued once without being asked.
+    await waitFor('window.__smoke.aggregateCalls.length === 2');
+    assert.match((await evaluate('window.__smoke.aggregateCalls'))[1], /resume=1/);
+    await nextFrames();
     assert.equal(await evaluate("!document.getElementById('aggregatePanel').hidden"), true);
     assert.equal(await evaluate("document.getElementById('aggregateCount').textContent"), '3');
     assert.equal(await evaluate("[...document.querySelectorAll('#aggregateList .link-index')].map(node => node.textContent).join()"), '01,02,03');
@@ -1645,8 +1680,8 @@ async function runAggregateModuleFlow() {
 
     assert.equal(await evaluate("document.querySelector('#aggregateActions button').textContent"), '继续核验（5 条）');
     await evaluate("document.querySelector('#aggregateActions button').click()");
-    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button') === null");
-    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[1].includes('resume=1'));
+    await waitFor("window.__smoke.aggregateCalls.length === 3 && document.querySelector('#aggregateActions button') === null");
+    assert.ok((await evaluate('window.__smoke.aggregateCalls'))[2].includes('resume=1'));
     assert.equal(await evaluate("document.getElementById('aggregateSummary').textContent.includes('待核验')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
 
@@ -1664,12 +1699,12 @@ async function runAggregateModuleFlow() {
     assert.equal(await evaluate("document.querySelector('#aggregateList').textContent.includes('都无法访问')"), false);
 
     await open('stale-error', 'Test Movie');
-    await waitFor("document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");
+    await waitFor("window.__smoke.aggregateCalls.length === 2 && document.querySelector('#aggregateActions button')?.textContent.includes('继续核验')");
     await evaluate("document.querySelector('#aggregateActions button').click()");
     await waitFor("document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败，显示上次结果')");
     assert.equal(await evaluate("document.querySelectorAll('#aggregateList .link-item').length"), 3);
     await evaluate("document.querySelector('#aggregateActions button').click()");
-    await waitFor("window.__smoke.aggregateCalls.length === 3 && !document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败')");
+    await waitFor("window.__smoke.aggregateCalls.length === 4 && !document.querySelector('#aggregateSummary').textContent.includes('本次聚合更新失败')");
 
     await open('error-then-ok', 'Fresh Movie');
     await waitFor("document.querySelector('#aggregateList')?.textContent.includes('聚合搜索暂时不可用')");
@@ -2144,6 +2179,32 @@ async function runSeasonAliasFlow() {
     assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null);
 }
 
+async function runSeasonPickerFlow() {
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("document.readyState === 'complete' && history.state?.kind === 'home'");
+    await evaluate("window.__smoke.resourceMode = 'seasons'");
+    await search('多季剧集');
+    await waitFor("document.querySelector('#seasonPicker')?.hidden === false && document.querySelector('#moreWorks')?.hidden === false");
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#seasonSelect option'), option => option.textContent)"),
+        ['全部季', '第 1 季（8 集）', '第 2 季（8 集）', '第 3 季']);
+    const suggested = await evaluate("Array.from(document.querySelectorAll('#moreWorksList .actor-work-title'), title => title.textContent)");
+    assert.equal(suggested.length, 5);
+    assert.equal(suggested[0], '推荐甲', 'the best match to the preferences comes first');
+    assert.equal(suggested.some(title => ['推荐乙', '推荐庚'].includes(title)), false, 'titles the score advises against are left out');
+    await evaluate("document.querySelector('#resourcesSection').scrollIntoView({ block: 'start' })");
+    await waitFor("document.querySelectorAll('#quarkUrlList .link-item').length === 4");
+    await evaluate("const select = document.querySelector('#seasonSelect'); select.value = '2'; select.dispatchEvent(new Event('change', { bubbles: true }))");
+    await waitFor("document.querySelector('#quarkUrlList .link-title').textContent === '多季剧集 第二季 4K'");
+    assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#quarkUrlList .link-title'), title => title.textContent)"),
+        ['多季剧集 第二季 4K', '多季剧集 1-3季', '多季剧集 高清', '多季剧集 S01 1080P']);
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), '2');
+    assert.match(await evaluate("document.querySelector('#workDuration').textContent"), /第 2 季/);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, 'the new sections fit a phone');
+    await evaluate("document.querySelector('#moreWorksList button').click()");
+    await waitFor("new URL(location.href).searchParams.get('id') === '700'");
+    assert.equal(await evaluate("new URL(location.href).searchParams.get('season')"), null, 'a season never follows the visitor to another title');
+}
+
 async function runMissingSeasonFlow() {
     await command('Page.navigate', { url: `${baseUrl}?id=990099&type=tv&season=2&title=Missing` });
     await waitFor("document.querySelector('#dataNotice[role=alert]')?.textContent.includes('条目不存在')");
@@ -2374,7 +2435,7 @@ async function assertResultLayout(wide) {
         const posts = find('resourceList').closest('section').getBoundingClientRect();
         return {
             titleBesidePoster: title.left >= poster.right && title.top >= poster.top - 1 && title.top < poster.bottom,
-            resourcesLast: details.nextElementSibling === resources && resources === resources.parentElement.lastElementChild,
+            resourcesLast: details.nextElementSibling === resources && [find('moreWorks'), null].includes(resources.nextElementSibling),
             detailsAboveResources: details.getBoundingClientRect().bottom <= resources.getBoundingClientRect().top,
             // Desktop keeps the cast and facts open; phones fold them away.
             profileWithSynopsis: details.contains(profile) && profile.open === ${wide},
@@ -2541,6 +2602,7 @@ try {
     await runSharedIdentityValidationFlow();
     await runCanonicalEnrichmentFlow();
     await runSeasonAliasFlow();
+    await runSeasonPickerFlow();
     await runMissingSeasonFlow();
     await runAlternatingResourceRetryFlow();
     await runCanonicalDetailRetryResourceFlow();

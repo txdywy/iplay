@@ -393,13 +393,14 @@ test('a passcode label glued to a Quark link ends the link instead of dropping t
         '<p><a href="https://pan.quark.cn/s/abc123def456%E6%8F%90%E5%8F%96%E7%A0%81">https://pan.quark.cn/s/abc123def456提取码</a>：gh78</p>',
         // A glued foreign code stays with its own link.
         '<p>夸克：https://pan.quark.cn/s/quarkpublic1 百度：https://pan.baidu.com/s/xyz提取码：6868</p>',
-        // An unzip code glued to a link still drops the malformed share.
+        // An unzip code glued to a link ends the link and is not its passcode.
         '<p>https://pan.quark.cn/s/unzip123456解压密码：1234</p>'
     ]), [
         { url: 'https://pan.quark.cn/s/glued123456', password: 'ab12' },
         { url: 'https://pan.quark.cn/s/gluedpw12345', password: 'cd34' },
         { url: 'https://pan.quark.cn/s/anchor123456', password: 'ef56' },
         { url: 'https://pan.quark.cn/s/abc123def456', password: 'gh78' },
-        { url: 'https://pan.quark.cn/s/quarkpublic1' }
+        { url: 'https://pan.quark.cn/s/quarkpublic1' },
+        { url: 'https://pan.quark.cn/s/unzip123456' }
     ]);
 });

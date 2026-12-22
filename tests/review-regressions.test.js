@@ -20,7 +20,7 @@ function request(path) {
     });
 }
 
-test('TMDB non-JSON errors preserve stop statuses without retries or diagnostic leakage', async t => {
+test('TMDB non-JSON errors preserve stop statuses without fallbacks or diagnostic leakage', async t => {
     t.mock.method(console, 'error', () => {});
     const calls = [];
     let status = 429;
@@ -36,7 +36,9 @@ test('TMDB non-JSON errors preserve stop statuses without retries or diagnostic 
         assert.equal(response.status, status === 401 || status === 403 ? 502 : status === 429 ? 503 : status);
         assert.equal(response.headers.get('retry-after'), status === 429 || status === 503 ? '60' : null);
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        assert.deepEqual(calls, ['/3/search/multi'], 'an upstream stop applies even when its body is not JSON');
+        // A refused credential is final; a throttle or outage is asked again
+        // (the same request), but no fallback search follows.
+        assert.deepEqual(calls, Array(status === 401 || status === 403 ? 1 : 3).fill('/3/search/multi'), 'an upstream stop applies even when its body is not JSON');
         assert.ok(!(await response.text()).includes('private-key'));
     }
     assert.equal(ctx.writes.length, 0);
@@ -278,14 +280,14 @@ test('media details reject missing or malformed appended fields and allow genuin
             const response = await worker.fetch(request(`/api/tmdb/detail?id=42&type=${type}`), { TMDB_API_KEY: 'test' }, ctx);
             assert.equal(response.status, 502, `${type}: ${JSON.stringify(fields)}`);
             assert.equal(response.headers.get('cache-control'), 'no-store');
-            assert.equal(ctx.writes.length, type === 'movie' ? 0 : 1, 'incomplete details must not be cached');
+            assert.equal(ctx.writes.length, type === 'movie' ? 0 : 2, 'incomplete details must not be cached');
         }
         payload = valid;
         const response = await worker.fetch(request(`/api/tmdb/detail?id=42&type=${type}`), { TMDB_API_KEY: 'test' }, ctx);
         assert.equal(response.status, 200);
         assert.deepEqual((await response.json()).cast, []);
     }
-    assert.equal(ctx.writes.length, 2);
+    assert.equal(ctx.writes.length, 4, 'one day-long entry and one backup copy for each');
 });
 
 test('cached incomplete media details are evicted and repaired with credits and external IDs', async t => {
@@ -306,7 +308,7 @@ test('cached incomplete media details are evicted and repaired with credits and 
     assert.equal(data.imdbId, 'tt1234567');
     assert.equal(upstreamCalls, 1);
     assert.equal(deleted.length, 1);
-    assert.equal(ctx.writes.length, 1);
+    assert.equal(ctx.writes.length, 2);
 });
 
 test('selected actors reject missing or malformed appended credits instead of caching empty filmographies', async t => {
@@ -324,7 +326,7 @@ test('selected actors reject missing or malformed appended credits instead of ca
     const empty = await worker.fetch(request('/api/tmdb/person?id=31&q=Selected%20Actor'), { TMDB_API_KEY: 'test' }, ctx);
     assert.equal(empty.status, 200);
     assert.deepEqual((await empty.json()).credits, []);
-    assert.equal(ctx.writes.length, 1, 'a valid empty cast list remains cacheable');
+    assert.equal(ctx.writes.length, 2, 'a valid empty cast list remains cacheable');
 });
 
 test('cached actor payloads without appended credits are evicted and repaired from upstream', async t => {
@@ -344,7 +346,7 @@ test('cached actor payloads without appended credits are evicted and repaired fr
     assert.equal((await response.json()).credits[0]?.title, 'Recovered Series');
     assert.equal(upstreamCalls, 1);
     assert.equal(deleted.length, 1);
-    assert.equal(ctx.writes.length, 1);
+    assert.equal(ctx.writes.length, 2);
 });
 
 test('TV runtime uses episode data and directors exclude assistant directors', async t => {

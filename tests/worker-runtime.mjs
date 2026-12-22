@@ -382,7 +382,7 @@ try {
     assert.equal(gateway.headers.get('retry-after'), '60');
     assert.equal(gateway.headers.get('cache-control'), 'no-store');
     await gateway.json();
-    assert.equal(gatewayRequests, 1, 'HTML rate-limit responses must stop the native fallback chain');
+    assert.equal(gatewayRequests, 3, 'a rate limit is asked again twice, then stops the native fallback chain');
     checks.push('tmdb-non-json-status-and-fallback-policy');
 
     const incompleteMedia = await request('/api/tmdb/detail?id=605&type=movie');

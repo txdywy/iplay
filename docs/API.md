@@ -261,6 +261,11 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/detail?id=550988&type=movie"
   ],
   "director": ["郭帆"],
   "writer": ["龚格尔", "严东旭"],
+  "recommendations": [
+    { "id": 842675, "mediaType": "movie", "title": "流浪地球2", "originalTitle": "流浪地球2", "year": "2023",
+      "poster": "https://image.tmdb.org/t/p/w342/xxx.jpg", "summary": "…", "genres": ["科幻"], "originalLanguage": "zh",
+      "tmdbRating": 7.3, "tmdbVotes": 1000 }
+  ],
   "totalSeasons": null,
   "totalEpisodes": null,
   "seasons": [],
@@ -469,9 +474,9 @@ GET /api/resource/aggregate?q={query}&id={id}&type={movie|tv}&year={year}&refres
 处理步骤：
 
 1. PanSou 并行查询 `src=all` 和 `src=tg`，优先使用及时返回的完整结果。两家索引独立限时和暂缓重查，任一家失败仍可返回另一家的结果。
-2. 保留标题（含别名）和年份与作品相符的结果，丢弃小说、有声书、原声、解说等非影视内容，按分享去重，新帖优先。
+2. 所有聚合源都没有返回时，间隔约 0.5 秒自动再查一次。保留标题（含别名）和年份与作品相符的结果，没写年份的电影帖排在最后核验，丢弃小说、有声书、原声、解说等非影视内容，按分享去重，新帖优先。
 3. 对每个分享向夸克公开分享接口取令牌。分享要求提取码时先核对收录的提取码；夸克明确拒绝该码、另一索引又有不同提取码时，最多核对一个备用码。令牌有效再读取顶层文件夹名（最多 4 项）。每次调用最多向夸克发 36 个请求，超出的候选记为 `unchecked`。
-4. 只返回可访问的分享；已失效、被取消、分享者受限、提取码不符、非影视内容，以及分享标题带年份却与本作品无关（`other_work`，例如索引把别的作品挂在本作品名下）的分享只计入 `meta.hidden`。
+4. 只返回可访问的分享；已失效、被取消、分享者受限、提取码不符、非影视内容、帖子和分享都没有写明年份的电影（`year_unconfirmed`），以及分享标题带年份却与本作品无关（`other_work`，例如索引把别的作品挂在本作品名下）的分享只计入 `meta.hidden`。
 
 ```json
 {
@@ -569,13 +574,15 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 | `/api/tmdb/detail` | 24h | TMDB 原始请求 URL |
 | `/api/douban/search` | 24h；空结果 1h | `douban-search-cache.local/?q={query}` |
 | `/api/douban/detail` | 24h | `douban-detail-cache.local/?id={id}` |
-| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v19-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
+| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v20-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
 | `/api/poster` | 成功结果 24h；查询失败不缓存 | 有 TMDB 身份时 `poster-v7-cache.local/?id={id}&type={type}&imdb={imdb}`，否则 `poster-v7-cache.local/?title={title}&year={year}` |
 | `/api/wiki/zh` | 24h | `wiki-zh-v9-cache.local/?q={query}&type={type}&year={year}&id={id}` |
 
 > 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。TMDB 作品详情与人物条目只缓存规范化时读取的部分（前 8 位演员、导演与编剧类职务、人物的出演作品），旧的完整条目仍可直接使用。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
 
-详情页即使返回 HTTP 200，只要是维护、临时不可用或频率限制状态页，也会计为失败页、保留来源入口、返回部分完成并仅在 Worker 内缓存 15 分钟。普通帖子正文讨论这些问题不会被误判。缓存命名空间带版本号（当前为资源 v19、海报 v7、Wiki v9），匹配规则变化时递增，以排除旧规则产生的条目。
+详情页即使返回 HTTP 200，只要是维护、临时不可用或频率限制状态页，也会计为失败页、保留来源入口、返回部分完成并仅在 Worker 内缓存 15 分钟。普通帖子正文讨论这些问题不会被误判。缓存命名空间带版本号（当前为资源 v20、海报 v7、Wiki v9），匹配规则变化时递增，以排除旧规则产生的条目。
+
+TMDB 返回 429、500、502、503、504 或连接中断时，Worker 最多再试两次（约 0.3 秒和 0.9 秒后，遵循 `Retry-After`，并受整次请求的期限约束）；仍失败时，作品详情、人物和首次片名搜索使用 14 天内的上一份完整答案。没有可用旧答案且原因是限流时，`503` 响应带 `code: "tmdb_rate_limited"`。
 
 Worker 还配置了 6 小时一次的 Cloudflare Cron Trigger。定时任务只刷新 `CRON_REFRESH_TITLES`（逗号分隔，最多 12 个，超出部分忽略并记录警告）中配置的标题，绕过旧缓存重新写入 TMDB 搜索和详情缓存；任一标题的搜索或详情刷新失败时，本次运行在 Cron 事件中记为失败；未配置时不发起任何请求。
 

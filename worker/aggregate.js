@@ -51,6 +51,8 @@ const CACHE_SECONDS_PARTIAL = 120;
 // once instead of each waiting out the timeouts. A retry still tries again.
 const INDEX_DOWN_SECONDS = 90;
 const INDEX_DOWN_QUERIES = 2;
+const INDEX_RETRY_DELAY_MS = 500;
+const INDEX_RETRY_MIN_REMAINING_MS = 9000;
 
 async function readIndexFailures(key) {
     const cached = await serveCachedJson(key);
@@ -145,6 +147,7 @@ async function fetchPansousuo(query, deadline) {
 // one has failed or not answered within HEDGE_AFTER_MS, so a healthy index is
 // asked once and a stalled one does not cost a whole timeout.
 const HEDGE_AFTER_MS = 2500;
+const THIN_ANSWER_WAIT_MS = 1000;
 
 async function fetchPansou(base, query, sources, deadline) {
     // Each attempt can be cancelled: the one that loses the race would
@@ -176,7 +179,20 @@ async function fetchPansou(base, query, sources, deadline) {
     const faster = attempt(sources[1]);
     faster.catch(() => {});
     try {
-        const winner = await Promise.any([fuller, faster]);
+        let winner = await Promise.any([fuller, faster]);
+        // The narrow source may answer first with nothing or next to nothing
+        // while the full one is about to list dozens. Nothing is worth the full
+        // wait; a few are worth a moment.
+        if (winner.source === sources[1] && winner.items.length < THIN_INDEX_RESPONSE) {
+            let waitTimer;
+            const waitMs = winner.items.length === 0 ? PANSOU_ATTEMPT_TIMEOUT_MS : THIN_ANSWER_WAIT_MS;
+            const other = await Promise.race([
+                fuller.catch(() => null),
+                new Promise(resolve => { waitTimer = setTimeout(resolve, remainingDeadlineMs(deadline, waitMs), null); })
+            ]);
+            clearTimeout(waitTimer);
+            if (other && other.items.length > winner.items.length) winner = other;
+        }
         for (const [source, controller] of controllers) if (source !== winner.source) controller.abort();
         return winner.items;
     } catch (failure) {
@@ -198,7 +214,12 @@ function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) 
         const workTitle = fromPansousuo && typeof item.workTitle === 'string' ? item.workTitle.trim() : '';
         if (workTitle && (workTitle.length > 400 || !matchesTitle(workTitle))) continue;
         const yearEvidence = fromPansousuo && item.year ? `${note}\n${item.year}` : note;
-        if (!matchesTitle(note) || !resourceTitleHasYear(yearEvidence, year, mediaType)) continue;
+        if (!matchesTitle(note)) continue;
+        const hasYear = resourceTitleHasYear(yearEvidence, year, mediaType, { names: matchesTitle.names });
+        // Many film posts state no year at all. Check those last, and list one
+        // only when the share itself names the right year.
+        const needsYear = !hasYear && resourceTitleHasYear(yearEvidence, year, mediaType, { names: matchesTitle.names, allowMissing: true });
+        if (!hasYear && !needsYear) continue;
         const title = cleanText(note.split(/\r?\n/).find(line => line.trim()) || note, MAX_TITLE_LENGTH);
         if (isNonVideo(title)) continue;
         const id = parsed.url.slice(parsed.url.lastIndexOf('/') + 1);
@@ -215,6 +236,7 @@ function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) 
             title,
             source,
             time,
+            ...(needsYear ? { needsYear: true } : {}),
             credential: password ? { password, source, time } : undefined
         };
         const existing = byId.get(id);
@@ -229,9 +251,12 @@ function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) 
         const alternate = credential && [older.credential, existing.alternate, newer.credential].find(item => item
             && item.password !== credential.password
             && (item.source === PANSOUSUO_SOURCE) !== (credential.source === PANSOUSUO_SOURCE));
-        byId.set(id, { ...newer, credential, alternate });
+        // One dated post is enough evidence for the share both posts list.
+        const merged = { ...newer, credential, alternate };
+        if (!(newer.needsYear && older.needsYear)) delete merged.needsYear;
+        byId.set(id, merged);
     }
-    const ranked = [...byId.values()].sort((a, b) => b.time - a.time);
+    const ranked = [...byId.values()].sort((a, b) => Number(Boolean(a.needsYear)) - Number(Boolean(b.needsYear)) || b.time - a.time);
     // The check budget is shared. Give each index a turn even when one has
     // enough newer reposts to consume all available checks on its own.
     const primary = ranked.filter(item => item.source !== PANSOUSUO_SOURCE);
@@ -241,7 +266,7 @@ function selectCandidates(items, matchesTitle, { year, mediaType }, isNonVideo) 
         if (primary[i]) candidates.push(primary[i]);
         if (supplemental[i] && candidates.length < MAX_CANDIDATES) candidates.push(supplemental[i]);
     }
-    return candidates;
+    return candidates.sort((a, b) => Number(Boolean(a.needsYear)) - Number(Boolean(b.needsYear)));
 }
 
 // Whether a resume has anything left to do: an index that failed, or a share
@@ -307,12 +332,13 @@ async function verifyCandidates(candidates, ctx, deadline, attempts, previous, b
 // passing, so the share's own title and folder names are the better evidence.
 // Releases that deliberately garble names ("流#浪#地#球") cannot be matched
 // and are kept without the badge.
-function contentNamesWork(result, matchesTitle, { year, mediaType }) {
+function contentNamesWork(result, matchesTitle, { year, mediaType }, { explicitYear = false } = {}) {
     const titles = [result.shareTitle, ...(result.entries || []).map(entry => entry.name)]
         .filter(text => text && matchesTitle(text));
-    return titles.some(text => resourceTitleHasYear(text, year, mediaType, { strict: true }))
-        || (titles.length > 0 && titles.every(text =>
-            resourceTitleHasYear(text, year, mediaType, { strict: true, allowMissing: true })));
+    const { names } = matchesTitle;
+    return titles.some(text => resourceTitleHasYear(text, year, mediaType, { strict: true, names }))
+        || (!explicitYear && titles.length > 0 && titles.every(text =>
+            resourceTitleHasYear(text, year, mediaType, { strict: true, allowMissing: true, names })));
 }
 
 // Does the share's own title or a folder in it name the work at all? Loose on
@@ -398,10 +424,27 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
         // The index named this work, but Quark says the share holds another:
         // a share title that states a year is a full release name, and when
         // neither it nor any folder names this work it is some other title.
-        // Year-less nicknames ("qyn2 4K", a character's name) are kept.
+        // Year-less nicknames ("qyn2 4K", a character's name) are kept, and so
+        // is a release name in Latin letters alone ("Joy.of.Life.S02.2024"):
+        // TMDB does not list every English or pinyin title, so only a year
+        // that contradicts this work's speaks against it.
+        const shareNames = [result.shareTitle, ...(result.entries || []).map(entry => entry.name)].filter(Boolean);
         if (status === 'available' && /(?:^|\D)(?:19|20)\d{2}(?!\d)/.test(result.shareTitle || '')
-            && ![result.shareTitle, ...(result.entries || []).map(entry => entry.name)].some(namesWorkLoosely)) {
+            && !shareNames.some(namesWorkLoosely)
+            && (shareNames.some(name => /\p{Script=Han}/u.test(name))
+                || !resourceTitleHasYear(result.shareTitle, identity.year, identity.mediaType))) {
             hidden.other_work = (hidden.other_work || 0) + 1;
+            continue;
+        }
+        if (candidate.needsYear && (status === undefined || status === 'available' || status === 'passcode_required')
+            && !contentNamesWork(result, matchesTitle, identity, { explicitYear: true })) {
+            // Until the share itself has answered, nothing says which film this
+            // is: leave it for the next check instead of listing it.
+            if (status === undefined || result.contentPending) {
+                unchecked += 1;
+                continue;
+            }
+            hidden.year_unconfirmed = (hidden.year_unconfirmed || 0) + 1;
             continue;
         }
         if (status !== undefined && status !== 'available' && status !== 'passcode_required') {
@@ -467,7 +510,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
         return jsonResponse({ enabled: false, results: [], meta: {} }, 200, { 'Cache-Control': 'no-store' });
     }
     const sources = getPansouSources(env);
-    const cacheKey = new Request(`https://aggregate-search-v3-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
+    const cacheKey = new Request(`https://aggregate-search-v4-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
     const coordinator = await openAggregateSnapshot(env?.AGGREGATE_SNAPSHOT, cacheKey.url);
     let snapshot = null;
     let revision = null;
@@ -486,6 +529,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             const deadline = createDeadline(Math.min(timeoutMs, TOTAL_TIMEOUT_MS));
             const generation = coordinator ? await coordinator.begin().catch(() => null) : null;
             let state = snapshot?.state;
+            let shareBudget = quarkBudget;
             const failedNames = state && Object.keys(state.providers).filter(name => state.providers[name].status !== 'ok');
             if (!state || failedNames.length) {
                 const previous = state;
@@ -497,7 +541,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 // A resume already carries them; looking them up again only spends subrequests.
                 const aliasesTask = previous?.aliases ? Promise.resolve(previous.aliases)
                     : getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
-                const indexesResult = await Promise.all(Object.entries(indexes).filter(([name]) => !previous || failedNames.includes(name)).map(async ([name, index]) => {
+                const askIndex = async ([name, index]) => {
                     // An index counts as down after two different searches failed
                     // within the window, so one hard query cannot block everyone.
                     const downKey = new Request(`https://aggregate-index-down-v3.local/?base=${encodeURIComponent(index.key)}`);
@@ -512,21 +556,36 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                         // timeout under a caller's shortened deadline says nothing
                         // about whether it is up.
                         const httpStatus = Number(error?.upstreamStatus) || 0;
-                        const notIndexFault = (httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429)
-                            || startedWith < (name === 'pansousuo' ? PANSOUSUO_TIMEOUT_MS : PANSOU_ATTEMPT_TIMEOUT_MS);
-                        if (notIndexFault) {
-                            logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error), counted: false });
-                            return { name, status: 'failed', error };
-                        }
-                        const failedAt = Date.now();
-                        const canonical = query.normalize('NFKC').trim().toLowerCase();
-                        const failedQueries = failures.filter(item => item.query !== canonical);
-                        failedQueries.push({ query: canonical, at: failedAt });
-                        cacheJson(ctx, downKey, { failures: failedQueries.slice(-INDEX_DOWN_QUERIES * 2) }, INDEX_DOWN_SECONDS);
-                        logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error) });
-                        return { name, status: 'failed', error };
+                        const refused = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429;
+                        const counted = !refused
+                            && startedWith >= (name === 'pansousuo' ? PANSOUSUO_TIMEOUT_MS : PANSOU_ATTEMPT_TIMEOUT_MS);
+                        return { name, status: 'failed', error, refused, counted, downKey, failures };
                     }
-                }));
+                };
+                const wantedIndexes = Object.entries(indexes).filter(([name]) => !previous || failedNames.includes(name));
+                let indexesResult = await Promise.all(wantedIndexes.map(askIndex));
+                // A public index often stalls on the first, uncached query and
+                // answers the next one from what it fetched meanwhile. When none
+                // answered, ask again here instead of leaving that to the visitor.
+                const canAskAgain = index => index.status === 'failed' && !index.refused && index.error?.upstreamStatus !== 429;
+                if (!previous && !indexesResult.some(index => index.status === 'ok') && indexesResult.some(canAskAgain)
+                    && remainingDeadlineMs(deadline, Number.POSITIVE_INFINITY) >= INDEX_RETRY_MIN_REMAINING_MS) {
+                    await new Promise(resolve => { setTimeout(resolve, INDEX_RETRY_DELAY_MS); });
+                    const again = new Set(indexesResult.filter(canAskAgain).map(index => index.name));
+                    // The extra requests come out of the share checks' allowance.
+                    shareBudget -= again.size * 3;
+                    const second = await Promise.all(wantedIndexes.filter(([name]) => again.has(name)).map(askIndex));
+                    indexesResult = indexesResult.map(index => second.find(item => item.name === index.name) || index);
+                }
+                for (const { name, status, error, counted, downKey, failures } of indexesResult) {
+                    if (status !== 'failed') continue;
+                    logEvent('warn', 'aggregate_index_failed', { provider: name, error: logErrorMessage(error), ...(counted ? {} : { counted: false }) });
+                    if (!counted) continue;
+                    const canonical = query.normalize('NFKC').trim().toLowerCase();
+                    const failedQueries = failures.filter(item => item.query !== canonical);
+                    failedQueries.push({ query: canonical, at: Date.now() });
+                    cacheJson(ctx, downKey, { failures: failedQueries.slice(-INDEX_DOWN_QUERIES * 2) }, INDEX_DOWN_SECONDS);
+                }
                 const successful = indexesResult.filter(index => index.status === 'ok');
                 if (!successful.length && !previous) {
                     if (indexesResult.every(index => index.status === 'cooldown')) {
@@ -543,6 +602,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 const priorChecks = new Map(previous?.checked || []);
                 for (const item of added) {
                     const old = byId.get(item.id);
+                    // Another index states the year this post left out.
+                    if (old?.needsYear && !item.needsYear) delete old.needsYear;
                     if (!old && byId.size >= MAX_CANDIDATES) continue;
                     if (!old) byId.set(item.id, item);
                     else if (item.credential && !old.credential) {
@@ -560,7 +621,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             }
             const { candidates, providers, found, aliases } = state;
             const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
-            const budget = { remaining: quarkBudget };
+            const budget = { remaining: Math.max(0, shareBudget) };
             const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, budget);
             const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]), createLooseNameCheck([query, ...aliases]));
             // Shares left for want of this invocation's request budget are the same

@@ -43,7 +43,7 @@ test('a confident title answer embeds the detail the page opens next', async t =
     assert.equal(response.status, 200);
     assert.equal(body.results[0].matchConfidence, 'high');
     assert.deepEqual(paths(calls), ['/3/search/multi', '/3/movie/11']);
-    assert.equal(calls[1].searchParams.get('append_to_response'), 'external_ids,credits', 'the same upstream URL as /api/tmdb/detail');
+    assert.equal(calls[1].searchParams.get('append_to_response'), 'external_ids,credits,recommendations', 'the same upstream URL as /api/tmdb/detail');
     assert.deepEqual([body.prefetched.detail.id, body.prefetched.detail.type], [11, 'movie']);
     assert.equal(body.prefetched.detail.data.title, 'Prefetch Movie');
     assert.equal(response.headers.get('cache-control'), 'public, max-age=300');
@@ -137,5 +137,5 @@ test('an upstream that asks to stop gets no follow-up lookup', async t => {
 
     // TMDB throttling the Worker is an outage for the visitor, not their own rate limit.
     assert.equal(response.status, 503);
-    assert.deepEqual(paths(calls), ['/3/search/multi']);
+    assert.deepEqual(paths(calls), Array(3).fill('/3/search/multi'), 'the same request is retried; nothing else follows');
 });
