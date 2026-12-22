@@ -2430,7 +2430,7 @@ async function assertResultLayout(wide) {
         const posts = find('resourceList').closest('section').getBoundingClientRect();
         return {
             titleBesidePoster: title.left >= poster.right && title.top >= poster.top - 1 && title.top < poster.bottom,
-            resourcesLast: details.nextElementSibling === resources && resources === resources.parentElement.lastElementChild,
+            resourcesLast: details.nextElementSibling === resources && [find('moreWorks'), null].includes(resources.nextElementSibling),
             detailsAboveResources: details.getBoundingClientRect().bottom <= resources.getBoundingClientRect().top,
             // Desktop keeps the cast and facts open; phones fold them away.
             profileWithSynopsis: details.contains(profile) && profile.open === ${wide},
