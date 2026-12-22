@@ -151,21 +151,23 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
             writeText: async text => { window.__smoke.copied = text; }
         } });
-        // The page repeats a failed lookup once by itself; that repeat belongs
-        // to the same attempt, so it fails like the first request did.
-        const detailRepeat = {};
-        const countDetailAttempt = id => {
-            const attempts = window.__smoke.detailAttempts;
-            if (detailRepeat[id]) detailRepeat[id] = false;
-            else {
-                attempts[id] = (attempts[id] || 0) + 1;
-                detailRepeat[id] = true;
-            }
-            return attempts[id];
-        };
         // Read test modes at load: the page may rewrite its address (?q=) later.
         window.__smoke.actorRetry = new URL(location.href).searchParams.has('actor-retry');
+        // The page repeats a failed TMDB lookup once by itself. That repeat is
+        // part of the same attempt: it gets the same answer and is not counted.
+        const failedLookups = new Map();
         window.fetch = async (rawUrl, options = {}) => {
+            const url = String(rawUrl);
+            const failed = failedLookups.get(url);
+            failedLookups.delete(url);
+            if (failed && Date.now() - failed.at < 3000) return failed.response;
+            const response = await respond(rawUrl, options);
+            if (url.includes('/api/tmdb/') && [502, 503].includes(response.status)) {
+                failedLookups.set(url, { at: Date.now(), response: response.clone() });
+            }
+            return response;
+        };
+        const respond = async (rawUrl, options = {}) => {
             const url = new URL(rawUrl, location.href);
             window.__smoke.calls.push(url.pathname + url.search);
             window.__smoke.requestOptions.push({ path: url.pathname, refresh: url.searchParams.get('refresh'), cache: options.cache });
@@ -488,18 +490,17 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                 };
                 let title = titles[id] || 'Smoke Movie';
                 if (id === 116) {
-                    countDetailAttempt(id);
+                    window.__smoke.detailAttempts[id] = (window.__smoke.detailAttempts[id] || 0) + 1;
                     if (window.__smoke.detailAttempts[id] > 1) await new Promise(resolve => setTimeout(resolve, 350));
                     if (window.__smoke.detailAttempts[id] === 1 || !window.__smoke.retentionRecovery) return json({ error: 'continuing detail outage' }, 503);
-                    detailRepeat[id] = false;
                     if (window.__smoke.retentionRecovery === 'canonical') title = 'Recovered Retained Movie';
                 }
                 if (id === 106 || id === 109 || id === 111 || id === 112 || id === 113 || id === 115) {
                     await new Promise(resolve => setTimeout(resolve, 450));
                 }
                 if (id === 107 || id === 114) {
-                    if (countDetailAttempt(id) === 1) return json({ error: 'temporary detail outage' }, 503);
-                    detailRepeat[id] = false;
+                    window.__smoke.detailAttempts[id] = (window.__smoke.detailAttempts[id] || 0) + 1;
+                    if (window.__smoke.detailAttempts[id] === 1) return json({ error: 'temporary detail outage' }, 503);
                 }
                 if (id === 108) await new Promise(resolve => setTimeout(resolve, 200));
                 const artwork = id === 100 && window.__smoke.heroArtwork;
