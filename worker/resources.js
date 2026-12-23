@@ -492,15 +492,18 @@ export function createResourceTitleMatcher(names, mediaType = null, { related = 
             const before = text.slice(Math.max(0, match.index - 8), match.index);
             const end = match.index + match[0].length;
             const after = text.slice(end, end + 96);
-            if (namesRelated && isIncluded(text, match, before, after)) return "match";
+            const isSequel = mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after);
+            const namesOther = namesShortenedAddition(after, related, seasons)
+                || (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons));
+            if (namesRelated && !isSequel && !namesOther && isIncluded(text, match, before, after)) return "match";
             if (relatedAt >= 0 && relatedAt <= match.index) continue;
             const previous = Array.from(before).at(-1);
             const next = Array.from(after)[0];
             const leftOk = !isWord(previous) || (/\p{N}/u.test(previous) && !/\p{N}/u.test(match[0][0]))
                 || RESOURCE_TITLE_PREFIX_PATTERN.test(before);
             if (!leftOk) continue;
-            if (mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after)) continue;
-            if (namesShortenedAddition(after, related, seasons) || (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons))) {
+            if (isSequel) continue;
+            if (namesOther) {
                 namesRelated = true;
                 continue;
             }
