@@ -516,7 +516,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
         return jsonResponse({ enabled: false, results: [], meta: {} }, 200, { 'Cache-Control': 'no-store' });
     }
     const sources = getPansouSources(env);
-    const cacheKey = new Request(`https://aggregate-search-v5-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
+    const cacheKey = new Request(`https://aggregate-search-v6-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
     const coordinator = await openAggregateSnapshot(env?.AGGREGATE_SNAPSHOT, cacheKey.url);
     let snapshot = null;
     let revision = null;
