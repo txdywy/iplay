@@ -44,7 +44,8 @@ test('the score reports its cap and deduction so the panel can explain rounding'
 });
 
 test('recent views open in place and 已核验可用 checks the links it hides', () => {
-    assert.match(main, /link\.addEventListener\('click', event => \{[\s\S]{0,400}setAppHistoryState\(method, \{ kind: 'detail', id, mediaType, season: season \|\| null, title \}/);
+    assert.match(main, /link\.addEventListener\('click', event => \{[\s\S]{0,400}openStoredWork\(\{ id, mediaType, title, season \}\)/);
+    assert.match(main, /function openStoredWork\(work\) \{[\s\S]{0,400}setAppHistoryState\(method, \{ kind: 'detail', id: work\.id, mediaType: work\.mediaType, season: work\.season \|\| null/);
     assert.match(main, /AVAILABLE_FILTER_CHECK_LIMIT/);
     // An inconclusive check of a hidden link is retried once, like a shown row.
     assert.match(main, /if \(row\.hidden && check\.needsRetry && !check\.retried\) scheduleQuarkRecheck/);

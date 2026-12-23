@@ -153,6 +153,10 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/search?q=流浪地球"
 
 ---
 
+### 1.1 本周热门
+
+`GET /api/tmdb/trending` 返回 `{ results }`：TMDB 本周热门的影视作品，最多 20 部，字段与详情里的 `recommendations` 相同。Worker 缓存 24 小时，浏览器缓存 1 小时。首页据此按推荐偏好排序，最多显示 6 部。
+
 ### 2. TMDB 演员作品搜索
 
 按演员姓名匹配 TMDB 人物，并返回该人物的电影 / 电视剧出演作品。前端点击作品后会继续调用 TMDB 详情接口，因此作品详情与直接搜索片名的结果一致。

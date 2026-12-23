@@ -169,6 +169,20 @@ test('the detail answer carries the dates the page needs', async t => {
     assert.equal((await request('/api/tmdb/detail?id=2&type=movie')).body.releaseDate, '2027-01-29');
 });
 
+test('the weekly list holds works only and is shared by every visitor', async t => {
+    const item = (id, extra) => ({ id, media_type: 'movie', title: `热门${id}`, original_title: `热门${id}`, release_date: '2026-01-01', poster_path: '/p.jpg', vote_average: 8, vote_count: 90, genre_ids: [18], ...extra });
+    const calls = mockUpstreams(t, () => Response.json({ results: [
+        item(1), { id: 2, media_type: 'person', name: '演员', profile_path: '/x.jpg', poster_path: '/x.jpg', vote_count: 90 },
+        item(3, { media_type: 'tv', name: '热剧', original_name: '热剧', first_air_date: '2026-02-01' }), item(1), item(4, { poster_path: null })
+    ] }));
+    const { response, body } = await request('/api/tmdb/trending');
+    assert.deepEqual(body.results.map(work => [work.id, work.mediaType, work.title]), [[1, 'movie', '热门1'], [3, 'tv', '热剧']]);
+    assert.equal(calls[0].pathname, '/3/trending/all/week');
+    assert.match(response.headers.get('cache-control'), /max-age=3600/);
+    await request('/api/tmdb/trending');
+    assert.equal(calls.length, 1);
+});
+
 test('an actor\'s best-rated works come from every credit, not the newest page', async t => {
     const credit = (id, year, extra = {}) => ({ id, media_type: 'movie', title: `作品${id}`, release_date: `${year}-01-01`, vote_average: 5, vote_count: 500, ...extra });
     mockUpstreams(t, () => Response.json({ id: 9, name: '演员', combined_credits: { cast: [

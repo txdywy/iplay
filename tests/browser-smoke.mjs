@@ -268,6 +268,10 @@ await command('Page.addScriptToEvaluateOnNewDocument', {
                         : window.__smoke.posterlessMode || (query === 'Retained Enrichment Movie' && window.__smoke.retentionPosterMode) ? null : poster;
                 return json({ results: [{ ...candidate(query, ids[query] || 104), poster: candidatePoster }], searchMeta: { matchScore: 1 } });
             }
+            if (url.pathname === '/api/tmdb/trending') return json({ results: ['Weekly One', 'Weekly Two', 'Weekly Three', 'Weekly Low'].map((title, index) => ({
+                id: index === 2 ? 100 : 9101 + index, mediaType: 'movie', title, originalTitle: title, year: '2025', poster, summary: 'S'.repeat(120), genres: ['剧情'],
+                originalLanguage: 'zh', tmdbRating: index === 3 ? 2 : 7 + index, tmdbVotes: 5000
+            })) });
             if (url.pathname === '/api/tmdb/person') {
                 const query = url.searchParams.get('q') || '';
                 const selectedId = url.searchParams.get('id');
@@ -1106,6 +1110,22 @@ async function runRecentWorksFlow() {
         return [document.querySelector('#recentWorks').hidden, document.activeElement.id,
             localStorage.getItem('iplay_recent_works'), searches === localStorage.getItem('iplay_recent_searches')];
     })()`), [true, 'searchInput', null, true]);
+}
+
+async function runWeeklyWorksFlow() {
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await command('Page.navigate', { url: baseUrl });
+    await waitFor("history.state?.kind === 'home' && document.querySelectorAll('#weeklyList button').length > 0");
+    assert.deepEqual(await evaluate(`(() => [
+        [...document.querySelectorAll('#weeklyList .actor-work-title')].map(title => title.textContent),
+        document.querySelector('#weeklyWorks').hidden, document.documentElement.scrollWidth <= innerWidth + 1
+    ])()`), [['Weekly Three', 'Weekly Two', 'Weekly One'], false, true], 'best match first, without what the page advises against');
+    await evaluate("document.querySelector('#weeklyList button').click()");
+    await assertSearchReady('Test Movie');
+    assert.equal(await evaluate("document.querySelector('#weeklyWorks').offsetHeight"), 0);
+    await evaluate('history.back()');
+    await waitFor("history.state?.kind === 'home' && document.querySelector('#weeklyWorks').offsetHeight > 0");
+    await command('Emulation.clearDeviceMetricsOverride');
 }
 
 async function runNarrowDetailFlow() {
@@ -2603,6 +2623,7 @@ try {
     await runCanonicalEnrichmentFlow();
     await runSeasonAliasFlow();
     await runSeasonPickerFlow();
+    await runWeeklyWorksFlow();
     await runMissingSeasonFlow();
     await runAlternatingResourceRetryFlow();
     await runCanonicalDetailRetryResourceFlow();

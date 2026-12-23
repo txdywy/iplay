@@ -132,6 +132,9 @@ body.has-content #mainContent { padding-block: 1rem 4rem; }
 body.has-content #mainContent, #mainContent:has(#loadingState:not(.hidden)) { min-height: 100dvh; }
 
 #recentWorks { max-width: 36.875rem; margin-block: 1.6875rem 2.5rem; border-top: 1px solid var(--rule); }
+#weeklyWorks { margin-block: 1.6875rem 2.5rem; padding-top: 0.875rem; border-top: 1px solid var(--rule); }
+#weeklyHeading { font-size: 1.1875rem; font-weight: 600; }
+#weeklyWorks p { margin-block: 0.25rem 1.25rem; font-size: 0.875rem; color: var(--muted); }
 .recent-header { display: flex; align-items: center; margin-top: 0.875rem; }
 #recentHeading { font-size: 1.1875rem; font-weight: 600; }
 #recentList a {
@@ -164,7 +167,7 @@ body.has-content #mainContent, #mainContent:has(#loadingState:not(.hidden)) { mi
 body.has-content .site-footer { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 
 /* On results the search is secondary. Keep its own keyboard focus ring. */
-body.has-content :is(.search-intro, #recentWorks) { display: none; }
+body.has-content :is(.search-intro, #recentWorks, #weeklyWorks) { display: none; }
 body.has-content .search-stage { padding: 0; }
 body.has-content .search-form {
   width: 100%;

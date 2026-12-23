@@ -91,6 +91,11 @@
             </div>
             <ul id="recentList"></ul>
         </section>
+        <section id="weeklyWorks" hidden aria-labelledby="weeklyHeading">
+            <h2 id="weeklyHeading">本周热门</h2>
+            <p>大家这周在看的影视，按你的推荐偏好排序</p>
+            <div id="weeklyList" class="grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"></div>
+        </section>
         <noscript><p class="rounded-xl border border-accent-gold p-4">搜索功能需要 JavaScript，请在浏览器中启用后刷新页面。</p></noscript>
         <div id="loadingState" class="hidden fade-up" role="status" aria-live="polite">
             <p class="loading-label">正在搜索影视与演员</p>
