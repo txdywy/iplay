@@ -104,8 +104,27 @@ export function createRelatedWorkFinder(names, additions) {
     return text => text.search(pattern);
 }
 
-const SERIES_EVIDENCE = /[季集期话話]|更新|更至|完结|全\d|连载|番剧|(?<![a-z\d])(?:s\d{1,2}|ep?\d{1,3}|season|complete|tv)(?![a-z])/u;
-const SUBTITLE = /^[\s》」』】]{0,2}[:：]\s*([^\n(（[【|/]{2,60}?)\s*[(（[【]\s*((?:19|20)\d{2})\s*年?\s*[)）\]】]/u;
+/**
+ * "行尸走肉：死城" for 行尸走肉：死亡之城: sites shorten a spin-off's subtitle but
+ * keep its first and last character. `after` is the text that follows the title.
+ */
+export function namesShortenedAddition(after, additions, seasons = []) {
+    const short = /^[\s》」』】]{0,2}[:：.·]\s*(\p{Script=Han}{2,8})(?!\p{Script=Han})/u.exec(after)?.[1];
+    if (!short || isSameWorkAddition(short) || isSeasonTitle(short, seasons)) return false;
+    const letters = Array.from(short);
+    return additions.some(addition => {
+        const full = Array.from(addition);
+        if (full.length <= letters.length || full.length > letters.length * 2) return false;
+        if (full[0] !== letters[0] || full.at(-1) !== letters.at(-1)) return false;
+        let found = 0;
+        for (const char of full) if (char === letters[found]) found++;
+        return found === letters.length;
+    });
+}
+
+const SERIES_EVIDENCE = /[季集期话話]|更新|更至|完结|全\d|连载|番剧|[产陆港台韩日美英泰漫视]剧(?![场情])|(?<![a-z\d])(?:s\d{1,2}|ep?\d{1,3}|season|complete|tv)(?![a-z])/u;
+// The year sits in brackets, "…》（2022年）", or between dots, "…》·2026·日本".
+const SUBTITLE = /^[\s》」』】]{0,2}(?:[:：]|\s?vs\.?(?=[\s\p{Script=Han}]))\s*([^\n(（[【|/》」』】·•]{2,60}?)\s*[》」』】]?\s*(?:[(（[【]\s*((?:19|20)\d{2})\s*年?\s*[)）\]】]|[·•]\s*((?:19|20)\d{2})\s*年?\s*(?=[·•]|$))/u;
 
 /**
  * "名侦探柯南：高速公路的堕天使 (2026)": for a series, a subtitle with a year of
@@ -114,7 +133,7 @@ const SUBTITLE = /^[\s》」』】]{0,2}[:：]\s*([^\n(（[【|/]{2,60}?)\s*[(�
  */
 export function namesDatedFilm(after, text, releaseYear, seasons = []) {
     const match = SUBTITLE.exec(after);
-    if (!match || !releaseYear || Math.abs(Number(match[2]) - Number(releaseYear)) <= 1) return false;
+    if (!match || !releaseYear || Math.abs(Number(match[2] || match[3]) - Number(releaseYear)) <= 1) return false;
     const subtitle = compactSearchText(match[1]);
     return Boolean(subtitle && !isSameWorkAddition(subtitle) && !isSeasonTitle(subtitle, seasons) && !SERIES_EVIDENCE.test(text));
 }

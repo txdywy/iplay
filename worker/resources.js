@@ -49,7 +49,7 @@ import {
     readTmdbAlternativeTitles,
     validatePersonMediaType
 } from './tmdb.js';
-import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, readSeasonTitles } from './related-titles.js';
+import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, namesShortenedAddition, readSeasonTitles } from './related-titles.js';
 
 const RESOURCE_TIMEOUT_MS = 5000;
 
@@ -478,10 +478,13 @@ export function createResourceTitleMatcher(names, mediaType = null, { related = 
     if (patterns.length === 0) return () => false;
     const isWord = char => /[\p{L}\p{N}]/u.test(char || "");
     const findRelated = createRelatedWorkFinder(allNames, related);
+    // "行尸走肉:死城 第二季[附行尸走肉 系列全部]" holds this work as well.
+    const isIncluded = (text, match, before, after) => /[附含][带赠]?$/u.test(before) && !isWord(Array.from(after)[0])
+        && findRelated(text.slice(match.index, match.index + 96)) !== 0;
     const judge = title => {
         const text = String(title || "").normalize("NFKC").toLowerCase();
         const relatedAt = findRelated(text);
-        let related = relatedAt >= 0;
+        let namesRelated = relatedAt >= 0;
         // Lazy matches and bounded context: notes run to thousands of
         // characters, and the prefix and suffix rules only look a few
         // characters either side (the longest prefix word is three).
@@ -489,15 +492,19 @@ export function createResourceTitleMatcher(names, mediaType = null, { related = 
             const before = text.slice(Math.max(0, match.index - 8), match.index);
             const end = match.index + match[0].length;
             const after = text.slice(end, end + 96);
+            const isSequel = mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after);
+            const namesOther = namesShortenedAddition(after, related, seasons)
+                || (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons));
+            if (namesRelated && !isSequel && !namesOther && isIncluded(text, match, before, after)) return "match";
             if (relatedAt >= 0 && relatedAt <= match.index) continue;
             const previous = Array.from(before).at(-1);
             const next = Array.from(after)[0];
             const leftOk = !isWord(previous) || (/\p{N}/u.test(previous) && !/\p{N}/u.test(match[0][0]))
                 || RESOURCE_TITLE_PREFIX_PATTERN.test(before);
             if (!leftOk) continue;
-            if (mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after)) continue;
-            if (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons)) {
-                related = true;
+            if (isSequel) continue;
+            if (namesOther) {
+                namesRelated = true;
                 continue;
             }
             if (singleLatinWord) {
@@ -514,7 +521,7 @@ export function createResourceTitleMatcher(names, mediaType = null, { related = 
             }
             if (/\p{Script=Han}/u.test(next) && RESOURCE_TITLE_SUFFIX_PATTERN.test(after)) return "match";
         }
-        return related ? "related" : "none";
+        return namesRelated ? "related" : "none";
     };
     const matches = title => judge(title) === "match";
     // Names a spin-off or film of the same name, and not this work.
@@ -1306,7 +1313,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     query = queryCheck.value;
 
     const channelEnabled = env.QUARK_CHANNEL_SEARCH === "1";
-    const keyForGeneration = epoch => new Request(`https://resource-search-v21-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
+    const keyForGeneration = epoch => new Request(`https://resource-search-v22-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
     let cacheKey = keyForGeneration(generation);
     const invalidateSession = () => sessionState(generation, true).catch(async error => {
         logEvent("warn", "wpzy_cache_revocation_failed", { error: logErrorMessage(error) });

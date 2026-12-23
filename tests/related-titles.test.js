@@ -60,6 +60,14 @@ test('a spin-off of the same name is not the series', () => {
         ['The.Walking.Dead.Dead.City.S03.1080p', false],
         ['行尸走肉：达里尔·迪克森 第三季 (2025)', false],
         ['行尸走肉 达里尔迪克森 S02', false],
+        ['行尸走肉：死城 1-3季 2026 1080P 中文字幕', false],
+        ['X 行尸走肉：死城（2023）1080P 中字 6集全', false],
+        ['行尸走肉：死城 第二季 The Walking Dead: Dead City Season 2 (2025) 【更新至08集】', false],
+        ['<海外剧>行尸走肉:死城 第二季[2025][惊悚 恐怖 冒险][附行尸走肉 系列全部]', true],
+        ['行尸走肉：死亡之城 第二季 附行尸走肉：达里尔·迪克森', false],
+        ['行尸走肉：死亡之城 第二季 附行尸走肉：死城', false],
+        ['《行尸走肉》s1-s11合集全 又名：行尸走肉：弩哥/行尸走肉：戴瑞·迪克森', true],
+        ['行尸走肉：完整版 1-11季', true],
         ['行尸走肉 第1-11季 全集', true],
         ['The.Walking.Dead.S11.1080p', true]
     ]);
@@ -70,6 +78,13 @@ test('films are kept out of a series that shares their name', () => {
         ['名侦探柯南：黑铁的鱼影 (2023)', false],
         ['名侦探柯南：高速公路的堕天使 (2026) 4K', false],
         ['名侦探柯南：贝克街的亡灵（2002）', false],
+        ['《名侦探柯南：30号杀人事件》·2026·日本·动画·悬疑·犯罪·高山南 [多网盘分享]', false],
+        ['[日本电影]《名侦探柯南：本厅的刑警恋爱故事～结婚前夜～》（2022年）[夸克网盘]', false],
+        ['《名侦探柯南 VS 怪盗基德 (2024) 》', false],
+        ['名侦探柯南：黑铁的鱼影 (2023) 附名侦探柯南：贝克街的亡灵 (2002)', false],
+        ['[日本动漫剧]《名侦探柯南》（1996-2025年）[夸克网盘]', true],
+        ['[日剧]《名侦探柯南：新一的挑战》（2006年）', true],
+        ['【特别篇】名侦探柯南：30号杀人事件 (2026)【1080P（含全系列合集）】', true],
         ['名侦探柯南真人版', false],
         ['名侦探柯南 (1996) 更新至1200集', true],
         ['名侦探柯南：国语版 (2020)', true],
@@ -104,7 +119,7 @@ test('without a known work, or a related one, matching is unchanged', () => {
 test('hostile titles are judged quickly', () => {
     const matches = matcher(SQUID);
     const started = Date.now();
-    for (const title of ['鱿鱼游戏：' + '1'.repeat(4000), '鱿鱼游戏' + '：'.repeat(4000), '鱿鱼游戏 '.repeat(800), '鱿鱼游戏：' + '第1季'.repeat(1300) + '(2020', 'squid game '.repeat(400)]) matches(title);
+    for (const title of ['鱿鱼游戏：' + '1'.repeat(4000), '鱿鱼游戏' + '：'.repeat(4000), '鱿鱼游戏 '.repeat(800), '附鱿鱼游戏：真赛 '.repeat(500), '鱿鱼游戏：' + '第1季'.repeat(1300) + '(2020', 'squid game '.repeat(400)]) matches(title);
     collectRelatedAdditions(['ab'], { id: 1 }, [movie(2, `ab${'1'.repeat(190)}x`), movie(3, `ab${'i'.repeat(190)}x`)], 'tv');
     assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
 });
