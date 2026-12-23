@@ -43,7 +43,7 @@ test('a confident title answer embeds the detail the page opens next', async t =
     assert.equal(response.status, 200);
     assert.equal(body.results[0].matchConfidence, 'high');
     assert.deepEqual(paths(calls), ['/3/search/multi', '/3/movie/11']);
-    assert.equal(calls[1].searchParams.get('append_to_response'), 'external_ids,credits,recommendations', 'the same upstream URL as /api/tmdb/detail');
+    assert.equal(calls[1].searchParams.get('append_to_response'), 'external_ids,credits,recommendations,alternative_titles', 'the same upstream URL as /api/tmdb/detail');
     assert.deepEqual([body.prefetched.detail.id, body.prefetched.detail.type], [11, 'movie']);
     assert.equal(body.prefetched.detail.data.title, 'Prefetch Movie');
     assert.equal(response.headers.get('cache-control'), 'public, max-age=300');

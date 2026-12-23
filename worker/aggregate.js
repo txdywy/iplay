@@ -7,7 +7,7 @@ import {
 import { openAggregateSnapshot } from './aggregate-snapshot.js';
 import { probeQuarkShare } from './quark-share.js';
 import {
-    createResourceTitleMatcher, getResourceTitleAliases, isValidQuarkPassword, parseQuarkUrl,
+    createResourceTitleMatcher, getResourceTitleContext, isValidQuarkPassword, parseQuarkUrl,
     resourceTitleHasYear, validateResourceRequest
 } from './resources.js';
 
@@ -421,6 +421,13 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
             hidden.not_video = (hidden.not_video || 0) + 1;
             continue;
         }
+        // The share's own names are a spin-off's or a film's: "鱿鱼游戏：真人挑战赛".
+        const ownNames = [result.shareTitle, ...(result.entries || []).map(entry => entry.name)].filter(Boolean);
+        if (status === 'available' && ownNames.some(matchesTitle.namesRelated) && !ownNames.some(matchesTitle)
+            && (matchesTitle.namesRelated(result.shareTitle) || result.entries.every(entry => matchesTitle.namesRelated(entry.name)))) {
+            hidden.other_work = (hidden.other_work || 0) + 1;
+            continue;
+        }
         // The index named this work, but Quark says the share holds another:
         // a share title that states a year is a full release name, and when
         // neither it nor any folder names this work it is some other title.
@@ -428,10 +435,9 @@ function buildResponse(candidates, checked, { found, matched, providers }, match
         // is a release name in Latin letters alone ("Joy.of.Life.S02.2024"):
         // TMDB does not list every English or pinyin title, so only a year
         // that contradicts this work's speaks against it.
-        const shareNames = [result.shareTitle, ...(result.entries || []).map(entry => entry.name)].filter(Boolean);
         if (status === 'available' && /(?:^|\D)(?:19|20)\d{2}(?!\d)/.test(result.shareTitle || '')
-            && !shareNames.some(namesWorkLoosely)
-            && (shareNames.some(name => /\p{Script=Han}/u.test(name))
+            && !ownNames.some(namesWorkLoosely)
+            && (ownNames.some(name => /\p{Script=Han}/u.test(name))
                 || !resourceTitleHasYear(result.shareTitle, identity.year, identity.mediaType))) {
             hidden.other_work = (hidden.other_work || 0) + 1;
             continue;
@@ -510,7 +516,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
         return jsonResponse({ enabled: false, results: [], meta: {} }, 200, { 'Cache-Control': 'no-store' });
     }
     const sources = getPansouSources(env);
-    const cacheKey = new Request(`https://aggregate-search-v4-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
+    const cacheKey = new Request(`https://aggregate-search-v5-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
     const coordinator = await openAggregateSnapshot(env?.AGGREGATE_SNAPSHOT, cacheKey.url);
     let snapshot = null;
     let revision = null;
@@ -539,8 +545,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 };
                 // The alias lookup is bounded and cached; it must not delay the search.
                 // A resume already carries them; looking them up again only spends subrequests.
-                const aliasesTask = previous?.aliases ? Promise.resolve(previous.aliases)
-                    : getResourceTitleAliases(query, identity, env, ctx).catch(() => []);
+                const titlesTask = previous?.aliases ? Promise.resolve({ aliases: previous.aliases, related: previous.related || [], seasons: previous.seasons || [] })
+                    : getResourceTitleContext(query, identity, env, ctx).catch(() => ({ aliases: [], related: [], seasons: [] }));
                 const askIndex = async ([name, index]) => {
                     // An index counts as down after two different searches failed
                     // within the window, so one hard query cannot block everyone.
@@ -595,8 +601,8 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                 }
                 const providers = { ...previous?.providers, ...Object.fromEntries(indexesResult.map(({ name, status, items }) => [name, { status, found: items?.length ?? 0 }])) };
                 const items = successful.flatMap(index => index.items.slice(0, MAX_ITEMS_SCANNED));
-                const aliases = previous?.aliases || await aliasesTask;
-                const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
+                const { aliases, related, seasons } = await titlesTask;
+                const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year });
                 const added = selectCandidates(items, matchesTitle, identity, createNonVideoCheck([query, ...aliases]));
                 const byId = new Map((previous?.candidates || []).map(item => [item.id, item]));
                 const priorChecks = new Map(previous?.checked || []);
@@ -616,11 +622,11 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
                     }
                 }
                 const found = Object.values(providers).reduce((sum, provider) => sum + provider.found, 0);
-                state = { candidates: [...byId.values()], providers, found, aliases,
+                state = { candidates: [...byId.values()], providers, found, aliases, related, seasons,
                     createdAt: previous?.createdAt || Date.now(), checked: [...priorChecks] };
             }
-            const { candidates, providers, found, aliases } = state;
-            const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType);
+            const { candidates, providers, found, aliases, related, seasons } = state;
+            const matchesTitle = createResourceTitleMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year });
             const budget = { remaining: Math.max(0, shareBudget) };
             const checked = await verifyCandidates(candidates, ctx, deadline, env?.QUARK_PASSCODE_ATTEMPTS, state.checked, budget);
             const body = buildResponse(candidates, checked, { found, matched: candidates.length, providers }, matchesTitle, identity, createNonVideoCheck([query, ...aliases]), createLooseNameCheck([query, ...aliases]));

@@ -24,20 +24,17 @@ function muteConsole(t, method) {
     t.after(() => { console[method] = original; });
 }
 
-test('local development origins can read Worker responses', async () => {
-    const response = await worker.fetch(
-        new Request('https://worker.test/not-found', {
-            headers: {
-                Origin: 'http://localhost:8080',
-                'cf-connecting-ip': 'test-cors-local'
-            }
-        }),
-        {},
-        { waitUntil() {} }
-    );
+test('local development origins are allowed by a local Worker only', async () => {
+    const ask = host => worker.fetch(new Request(`${host}/not-found`, {
+        headers: { Origin: 'http://localhost:8080', 'cf-connecting-ip': 'test-cors-local' }
+    }), {}, { waitUntil() {} });
+    const local = await ask('http://localhost:8787');
+    assert.equal(local.headers.get('access-control-allow-origin'), 'http://localhost:8080');
+    assert.match(local.headers.get('vary') || '', /\bOrigin\b/i);
 
-    assert.equal(response.headers.get('access-control-allow-origin'), 'http://localhost:8080');
-    assert.match(response.headers.get('vary') || '', /\bOrigin\b/i);
+    const deployed = await ask('https://worker.test');
+    assert.equal(deployed.headers.get('access-control-allow-origin'), null);
+    assert.match(deployed.headers.get('vary') || '', /\bOrigin\b/i);
 });
 
 test('unapproved origins do not receive a CORS allow header', async () => {

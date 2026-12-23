@@ -98,7 +98,7 @@ function wikiTitleMatches(query, title) {
 }
 
 // adjacentYear is set only for a series premiering near a year boundary;
-// see getWikiAdjacentYear. Films and other series need the exact year.
+// see getWikiSeriesHints. Films and other series need the exact year.
 function wikiYearMatches(year, text, adjacentYear = null) {
     if (!year) return true;
     const evidence = String(text || "");
@@ -143,12 +143,12 @@ const WIKI_MAX_SUMMARY_CANDIDATES = 10;
 
 // Search ranking can omit the article itself (狂飙 returns 狂飆, 狂飙突进运动,
 // …). Standard disambiguated article names are cheap, exact candidates.
-function getWikiDirectTitles(query, { mediaType = null, year = "" } = {}) {
-    const kinds = mediaType === "movie" ? ["电影"] : mediaType === "tv" ? ["电视剧", "动画"] : ["电视剧", "电影"];
+function getWikiDirectTitles(query, { mediaType = null, year = "", animation = null } = {}) {
+    const kinds = mediaType === "movie" ? ["电影"] : mediaType === "tv" ? (animation ? ["动画", "电视动画"] : ["电视剧", "动画"]) : ["电视剧", "电影"];
     // The bare name comes last: search finds it unless its stored script
     // differs ("狂飙" is stored as "狂飆"), and it then still needs the
     // media type and year evidence.
-    return [...kinds.flatMap(kind => [...(year && kind !== "动画" ? [`${query} (${year}年${kind})`] : []), `${query} (${kind})`]), query];
+    return [...kinds.flatMap(kind => [...(year && !kind.includes("动画") ? [`${query} (${year}年${kind})`] : []), `${query} (${kind})`]), query];
 }
 
 // Chinese Wikipedia stores one script variant ("狂飆 (電視劇)"), and the REST
@@ -218,23 +218,41 @@ async function searchZhWikiTitles(query, deadline = null, { mediaType = null, ye
 
 const WIKI_IDENTITY_TIMEOUT_MS = 3000;
 
-// A series premiering in November or December is often dated the next year
-// on Wikipedia (繁花: 2023-12-27, listed as 2024), and one premiering in
-// January or February the previous year. Only then is the adjacent year the
-// same work; otherwise it is a different adaptation (斗破苍穹: the 2017
-// animation versus the 2018 live-action series).
-async function getWikiAdjacentYear(id, mediaType, year, env, ctx) {
-    if (!id || mediaType !== "tv" || !year || !getTmdbAuth(env)) return null;
+const TMDB_ANIMATION_GENRE_ID = 16;
+
+// What TMDB knows about the series and Wikipedia's text needs to be read with.
+// `adjacentYear`: a series premiering in November or December is often dated
+// the next year on Wikipedia (繁花: 2023-12-27, listed as 2024), and one
+// premiering in January or February the previous year. Only then is the
+// adjacent year the same work; otherwise it is a different adaptation
+// (斗破苍穹: the 2017 animation versus the 2018 live-action series).
+// `animation`: whether it is animated, or null when TMDB does not say.
+async function getWikiSeriesHints(id, mediaType, year, env, ctx) {
+    const unknown = { adjacentYear: null, animation: null };
+    if (!id || mediaType !== "tv" || !getTmdbAuth(env)) return unknown;
     try {
         const data = await fetchTmdbJson(`/tv/${id}`, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND },
             env, ctx, { deadline: createDeadline(WIKI_IDENTITY_TIMEOUT_MS) });
+        const genres = Array.isArray(data?.genres) ? data.genres.map(genre => genre?.id) : [];
+        const animation = genres.length ? genres.includes(TMDB_ANIMATION_GENRE_ID) : null;
         const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(data?.first_air_date || "");
-        if (!match || match[1] !== year) return null;
+        if (!year || !match || match[1] !== year) return { adjacentYear: null, animation };
         const month = Number(match[2]);
-        return month >= 11 ? String(Number(year) + 1) : month <= 2 ? String(Number(year) - 1) : null;
+        return { adjacentYear: month >= 11 ? String(Number(year) + 1) : month <= 2 ? String(Number(year) - 1) : null, animation };
     } catch {
-        return null;
+        return unknown;
     }
+}
+
+const WIKI_ANIMATION_PATTERN = /動畫|动画|動漫|动漫|卡通|\banimat/iu;
+const WIKI_LIVE_ACTION_PATTERN = /電視劇|电视剧|連續劇|连续剧|影集|真人|\blive[- ]action\b/iu;
+
+// 名侦探柯南 names both the animation and a live-action series; both are "tv".
+function isOtherWikiMedium(animation, evidence) {
+    if (animation === null) return false;
+    return animation
+        ? WIKI_LIVE_ACTION_PATTERN.test(evidence) && !WIKI_ANIMATION_PATTERN.test(evidence)
+        : WIKI_ANIMATION_PATTERN.test(evidence) && !WIKI_LIVE_ACTION_PATTERN.test(evidence);
 }
 
 export async function handleWikiZh(query, ctx, options = {}) {
@@ -252,10 +270,10 @@ export async function handleWikiZh(query, ctx, options = {}) {
     const year = yearCheck.value;
     // Key on the request inputs. The adjacent year is derived from the TMDB id,
     // so a cache hit must not wait on (or be split by) that TMDB lookup.
-    const cacheKey = new Request(`https://wiki-zh-v9-cache.local/?q=${encodeURIComponent(query)}&type=${mediaType || ""}&year=${year}&id=${idCheck?.value || ""}`);
+    const cacheKey = new Request(`https://wiki-zh-v10-cache.local/?q=${encodeURIComponent(query)}&type=${mediaType || ""}&year=${year}&id=${idCheck?.value || ""}`);
     const cached = await serveCachedJson(cacheKey);
     if (cached) return cached;
-    const adjacentYear = await getWikiAdjacentYear(idCheck?.value, mediaType, year, options.env, ctx);
+    const { adjacentYear, animation } = await getWikiSeriesHints(idCheck?.value, mediaType, year, options.env, ctx);
 
     try {
         const deadline = createDeadline(FALLBACK_TOTAL_TIMEOUT_MS);
@@ -293,6 +311,7 @@ export async function handleWikiZh(query, ctx, options = {}) {
                 const titleKind = getWikiTitleKind(summaryData.title);
                 const descriptionKind = getWikiKind(summaryData.description || "");
                 const introKind = getWikiKind(introEvidence);
+                const mediumEvidence = [getWikiTitleDisambiguator(summaryData.title), descriptionEvidence, introEvidence].join("\n");
                 if (summaryData.type === "disambiguation"
                     || !summaryData.extract.trim()
                     // Variant conversion proves a resolved standard name is this
@@ -303,7 +322,9 @@ export async function handleWikiZh(query, ctx, options = {}) {
                     || !yearMatches(introEvidence)
                     || (mediaType && titleKind && titleKind !== mediaType)
                     || (mediaType && [descriptionKind, introKind].some(kind => kind && kind !== mediaType))
-                    || (mediaType && !descriptionKind && !introKind && titleKind !== mediaType)) {
+                    || isOtherWikiMedium(animation, mediumEvidence)
+                    || (mediaType && !descriptionKind && !introKind && titleKind !== mediaType
+                        && !(animation && WIKI_ANIMATION_PATTERN.test(mediumEvidence)))) {
                     continue;
                 }
 
@@ -324,7 +345,7 @@ export async function handleWikiZh(query, ctx, options = {}) {
         // Resolve standard article names only when search found nothing, and
         // only after it: Wikimedia throttles concurrent anonymous requests.
         let lookup = "ok";
-        const directTitles = await resolveZhWikiTitles(getWikiDirectTitles(query, { mediaType, year }), deadline)
+        const directTitles = await resolveZhWikiTitles(getWikiDirectTitles(query, { mediaType, year, animation }), deadline)
             .catch(error => {
                 lookup = "failed";
                 logEvent("warn", "wiki_title_lookup_failed", { error: logErrorMessage(error) });

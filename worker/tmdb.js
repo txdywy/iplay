@@ -48,7 +48,7 @@ const TMDB_DETAIL_CAST_LIMIT = 8;
 
 // Every detail lookup asks for the same parts, so the page, the synopsis, the
 // posters, the resource aliases and the scheduled refresh share one cached answer.
-export const TMDB_DETAIL_APPEND = "external_ids,credits,recommendations";
+export const TMDB_DETAIL_APPEND = "external_ids,credits,recommendations,alternative_titles";
 
 const TMDB_WRITER_JOBS = new Set(["Writer", "Screenplay", "Story"]);
 
@@ -236,6 +236,13 @@ function normalizeTmdbRecommendations(data, type) {
     return works;
 }
 
+function normalizeTmdbEpisode(episode) {
+    const season = toNonNegativeInteger(episode?.season_number);
+    const number = toNonNegativeInteger(episode?.episode_number);
+    if (!season || !number || !/^\d{4}-\d{2}-\d{2}$/.test(episode.air_date || "")) return null;
+    return { season, episode: number, date: episode.air_date };
+}
+
 function normalizeTmdbSeasons(data, type) {
     if (type !== "tv" || !Array.isArray(data.seasons)) return [];
 
@@ -312,6 +319,9 @@ export function normalizeTmdbDetail(data, type) {
         totalSeasons: type === "tv" ? toNonNegativeInteger(data.number_of_seasons) : null,
         totalEpisodes: type === "tv" ? toNonNegativeInteger(data.number_of_episodes) : null,
         seasons: normalizeTmdbSeasons(data, type),
+        ...(type === "tv"
+            ? { lastEpisode: normalizeTmdbEpisode(data.last_episode_to_air), nextEpisode: normalizeTmdbEpisode(data.next_episode_to_air) }
+            : { releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(data.release_date || "") ? data.release_date : null }),
         tmdbRating: toFiniteMetric(data.vote_average),
         tmdbVotes: Math.max(0, Math.floor(toFiniteMetric(data.vote_count, 0))),
         imdbId: typeof data.external_ids?.imdb_id === "string" ? data.external_ids.imdb_id : null,
@@ -340,6 +350,16 @@ function isValidTmdbPayload(path, data, params = {}) {
     return true;
 }
 
+// The regions whose titles Chinese and English posts use.
+const TMDB_TITLE_REGIONS = new Set(["CN", "TW", "HK", "MO", "SG", "US", "GB"]);
+
+// TMDB lists them under "titles" for a film and "results" for a series.
+export function readTmdbAlternativeTitles(data) {
+    const list = Array.isArray(data?.titles) ? data.titles : Array.isArray(data?.results) ? data.results : [];
+    return list.filter(item => isObject(item) && typeof item.title === "string" && TMDB_TITLE_REGIONS.has(item.iso_3166_1))
+        .slice(0, 30).map(({ iso_3166_1, title }) => ({ iso_3166_1, title }));
+}
+
 // Cached TMDB title and person entries are deliberately trimmed to what the
 // normalizers read: every cache hit parses the whole stored body, and full
 // credit lists make that several times larger. Widen this before reading more.
@@ -359,6 +379,7 @@ function slimTmdbPayload(path, data) {
                     vote_average: item.vote_average, vote_count: item.vote_count
                 }))
             },
+            alternative_titles: { titles: readTmdbAlternativeTitles(data.alternative_titles) },
             credits: {
                 cast: data.credits.cast.filter(isObject).slice(0, TMDB_DETAIL_CAST_LIMIT),
                 crew: data.credits.crew.filter(person => isObject(person) && TMDB_CREDIT_JOBS.has(person.job))
@@ -565,7 +586,7 @@ async function fetchTmdbJsonUncoalesced(path, params, env, ctx, options = {}) {
     return data;
 }
 
-async function fetchTmdbSearch(query, language, env, ctx, options = {}) {
+export async function fetchTmdbSearch(query, language, env, ctx, options = {}) {
     return fetchTmdbJson("/search/multi", {
         query,
         language,
@@ -1200,6 +1221,17 @@ function sortCreditsByRating(credits) {
         .map(entry => entry.credit);
 }
 
+// The works a person is best known for by rating, over every credit and not
+// only the page being shown, which starts with the newest.
+const PERSON_HIGHLIGHT_COUNT = 4;
+
+function pickPersonHighlights(credits) {
+    return credits.filter(credit => credit.tmdbVotes >= 100 && credit.tmdbRating >= 7
+        && !/^(?:Self|Himself|Herself|Archival Footage|Archive Footage)\b/i.test(credit.character || ""))
+        .sort((left, right) => right.tmdbRating - left.tmdbRating || right.tmdbVotes - left.tmdbVotes)
+        .slice(0, PERSON_HIGHLIGHT_COUNT);
+}
+
 function parsePersonPagination(value, label, defaultValue, maxValue) {
     const text = value === null || value === undefined || value === ""
         ? String(defaultValue)
@@ -1414,6 +1446,7 @@ async function buildTmdbPersonPayload(query, env, ctx, { personId, offset, limit
     return { cacheable: !degraded, body: {
         person,
         credits,
+        ...(offset === 0 && !requestedMediaType && sort !== "rating" ? { highlights: pickPersonHighlights(allCredits) } : {}),
         totalResults: filteredCredits.length,
         offset,
         limit,
@@ -1676,6 +1709,7 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
         sequelData?.catch(() => {});
         ranked = await runSearch("/search/multi", intent.originalQuery, "zh-CN");
         const mainSearchFailed = lastError !== null;
+        const firstPageFull = entries.length >= SEARCH_MAX_RESULTS;
         if (intent.sequelQuery) ranked = await runSearch("/search/multi", intent.sequelQuery, "zh-CN", {}, null, "sequel", sequelData);
         // Title fallbacks for a Chinese actor name only find works that mention
         // the name. Latin names keep the en-US pass: it can find the exact
@@ -1699,10 +1733,10 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
         // say so: the work it returns carries another name and scores low.
         // One round of lookups per search, as soon as there is something to check.
         let alternativesChecked = false;
-        const matchAlternativeTitles = async () => {
+        const matchAlternativeTitles = async (first = []) => {
             if (alternativesChecked || stopFallback || stopForActor() || isExactTitleMatch(ranked)
-                || getSearchConfidence(getTopSearchMatch(ranked)?.score || 0) === "high") return;
-            const verified = await verifyAlternativeTitles(entries, ranked, intent, env, ctx, deadline);
+                || (first.length === 0 && getSearchConfidence(getTopSearchMatch(ranked)?.score || 0) === "high")) return;
+            const verified = await verifyAlternativeTitles([...first, ...entries], ranked, intent, env, ctx, deadline);
             alternativesChecked = verified.lookups > 0;
             if (verified.failed) degraded = true;
             if (verified.entries.length === 0) return;
@@ -1717,6 +1751,17 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
             // only. A better-known work left unmatched may simply bear the name.
             if (better && intent.hasCjk) ranked = await runSearch("/search/multi", intent.originalQuery, otherLanguage);
         };
+        // "海贼王" fills the first page with 海贼王女 and the films, while the series
+        // itself, 航海王 with 海贼王 as an alternative title, waits on a later one.
+        // Ask for the kind of work that page holds less of and check its names.
+        const crowded = intent.hasCjk && !intent.mediaType && !intent.season && !intent.year && firstPageFull
+            && !stopFallback && !stopForActor() && !isExactTitleMatch(ranked) && isAccepted(ranked)
+            ? entries.filter(({ item }) => item?.media_type === "tv").length * 2 <= entries.length ? "tv" : "movie" : null;
+        if (crowded) {
+            const before = entries.length;
+            ranked = await runSearch(`/search/${crowded}`, intent.normalizedQuery, "zh-CN", {}, crowded, "typed");
+            await matchAlternativeTitles(entries.slice(before));
+        }
         await matchAlternativeTitles();
 
         if (isLowConfidence(ranked) && !stopFallback && !stopForActor()) {

@@ -34,7 +34,7 @@ https://iplayw.hackx64.eu.org
 - **请求方法**：所有端点仅支持 `GET` 和 `OPTIONS`（CORS 预检）。
 - **响应格式**：统一返回 `application/json; charset=UTF-8`。
 - **发布标识**：响应头 `X-iPlay-Version` 标识 Worker 发布版本，与前端版本一起用于部署验证。
-- **CORS**：默认允许 `https://iplay.hackx64.eu.org`、本地 Wrangler 地址和 `http://localhost:8080` / `http://127.0.0.1:8080`；其他 Origin 通过 `CORS_ALLOWED_ORIGINS` 配置。
+- **CORS**：线上 Worker 默认只允许 `https://iplay.hackx64.eu.org`；在本机运行的 Worker（`wrangler dev`）另外允许 `http://localhost:8080` 等本地地址；其他 Origin 通过 `CORS_ALLOWED_ORIGINS` 配置。
 - **超时**：前端普通请求默认超时为 **12000ms**，资源搜索和海报聚合为 **18000ms**，支持通过 `AbortController` 取消；Worker 对可回退的多上游接口设置约 **11000ms** 总预算，对资源和海报聚合设置约 **15000ms** 总预算。
 - **参数限制**：TMDB 与人物搜索词去除首尾空白后最长 100 个 Unicode 字符；作为已确认作品名称使用的豆瓣、Wiki、资源和海报参数最长 300 个 Unicode 字符；ID、媒体类型、年份和 IMDb ID 会做格式校验。
 
@@ -276,7 +276,7 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/detail?id=550988&type=movie"
 }
 ```
 
-当 `mediaType` 为 `tv` 时，`totalSeasons` 和 `totalEpisodes` 分别表示总季数和总集数；`seasons` 会按季号升序返回每季信息。特别篇使用 `seasonNumber: 0`，尚未公布集数的季度会返回 `episodeCount: null`。
+当 `mediaType` 为 `tv` 时，`totalSeasons` 和 `totalEpisodes` 分别表示总季数和总集数；`seasons` 会按季号升序返回每季信息。特别篇使用 `seasonNumber: 0`，尚未公布集数的季度会返回 `episodeCount: null`。`lastEpisode` 和 `nextEpisode` 为最近播出和下一集的 `{ season, episode, date }`，没有时为 `null`；电影则返回 `releaseDate`（`YYYY-MM-DD` 或 `null`）。
 
 ```json
 {
@@ -574,9 +574,9 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 | `/api/tmdb/detail` | 24h | TMDB 原始请求 URL |
 | `/api/douban/search` | 24h；空结果 1h | `douban-search-cache.local/?q={query}` |
 | `/api/douban/detail` | 24h | `douban-detail-cache.local/?id={id}` |
-| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v20-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
+| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v21-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
 | `/api/poster` | 成功结果 24h；查询失败不缓存 | 有 TMDB 身份时 `poster-v7-cache.local/?id={id}&type={type}&imdb={imdb}`，否则 `poster-v7-cache.local/?title={title}&year={year}` |
-| `/api/wiki/zh` | 24h | `wiki-zh-v9-cache.local/?q={query}&type={type}&year={year}&id={id}` |
+| `/api/wiki/zh` | 24h | `wiki-zh-v10-cache.local/?q={query}&type={type}&year={year}&id={id}` |
 
 > 大部分缓存使用 Cloudflare Worker 的 `caches.default` API；聚合快照使用 SQLite Durable Object。内部命中时不向上游发起请求。TMDB 作品详情与人物条目只缓存规范化时读取的部分（前 8 位演员、导演与编剧类职务、人物的出演作品），旧的完整条目仍可直接使用。资源响应对外另设 `no-store`，不把服务器登录态结果存进浏览器 HTTP 缓存。完整成功的 `/api/tmdb/search`、`/api/tmdb/person` 与 `/api/tmdb/detail` 响应允许浏览器缓存 5 分钟，前端请求附带 `v={release}`，使历史返回/前进不必重复往返，新版本也不会读取旧版本的浏览器缓存；失败或降级结果保持 `no-store`。
 

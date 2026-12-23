@@ -44,6 +44,42 @@ export function formatSeasonTotals(totalSeasons, totalEpisodes) {
     return `共 ${seasonCount} 季：${episodeCount} 集`;
 }
 
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+// A series whose latest episode is older than this is between seasons.
+const AIRING_WINDOW_DAYS = 45;
+
+// Starts with a space unless it reads "今天", so that it can follow a Chinese word.
+function formatDay(date, today) {
+    const [, year, month, day] = ISO_DATE.exec(date);
+    if (date === today) return '今天';
+    return `${year === today.slice(0, 4) ? ' ' : ` ${year} 年 `}${Number(month)} 月 ${Number(day)} 日`;
+}
+
+/**
+ * Where a running series stands, or when an unreleased work comes out:
+ * "更新到第 2 季第 5 集，下一集 12 月 25 日播出". Empty when there is nothing to
+ * wait for. `today` is an ISO date; the answer may have been cached for a day,
+ * so a "next" episode whose date has passed counts as aired.
+ */
+export function formatReleaseProgress(detail, today) {
+    if (!detail || !ISO_DATE.test(today || '')) return '';
+    if (detail.mediaType !== 'tv') {
+        return ISO_DATE.test(detail.releaseDate || '') && detail.releaseDate >= today ? `${formatDay(detail.releaseDate, today)}上映`.trim() : '';
+    }
+    const known = episode => (episode && ISO_DATE.test(episode.date || '') ? episode : null);
+    let last = known(detail.lastEpisode);
+    let next = known(detail.nextEpisode);
+    if (next && next.date < today) [last, next] = [next, null];
+    if (next?.episode === 1) return `第 ${next.season} 季${formatDay(next.date, today)}开播`;
+    const age = last ? (Date.parse(today) - Date.parse(last.date)) / 86_400_000 : Infinity;
+    const finished = detail.status === 'Ended' || detail.status === 'Canceled';
+    if (!next && (finished || age > AIRING_WINDOW_DAYS)) return '';
+    return [
+        last ? `更新到第 ${last.season} 季第 ${last.episode} 集` : '',
+        next ? `${last ? '下一集' : `第 ${next.season} 季第 ${next.episode} 集`}${formatDay(next.date, today)}播出` : ''
+    ].filter(Boolean).join('，');
+}
+
 const HAN_DIGITS = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
 function readSeasonNumber(text) {

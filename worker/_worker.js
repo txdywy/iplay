@@ -46,8 +46,11 @@ import {
     handleWikiZh
 } from './wiki.js';
 
-const ALLOWED_ORIGINS = [
-    "https://iplay.hackx64.eu.org",
+const ALLOWED_ORIGINS = ["https://iplay.hackx64.eu.org"];
+
+// Only a Worker that itself runs locally (wrangler dev) answers these: the page
+// opened on localhost calls a local Worker, never the deployed one.
+const LOCAL_ORIGINS = [
     "http://localhost:8787",
     "http://127.0.0.1:8787",
     "http://localhost:3000",
@@ -57,8 +60,10 @@ const ALLOWED_ORIGINS = [
     "http://127.0.0.1:8080"
 ];
 
-function getAllowedOrigins(env) {
-    const origins = new Set(ALLOWED_ORIGINS);
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+function getAllowedOrigins(request, env) {
+    const origins = new Set(LOCAL_HOSTS.has(new URL(request.url).hostname) ? [...ALLOWED_ORIGINS, ...LOCAL_ORIGINS] : ALLOWED_ORIGINS);
     const configured = env && typeof env.CORS_ALLOWED_ORIGINS === "string"
         ? env.CORS_ALLOWED_ORIGINS.split(",").slice(0, 20)
         : [];
@@ -76,7 +81,7 @@ function getAllowedOrigins(env) {
 
 function getCorsHeaders(request, env) {
     const origin = request.headers.get("Origin");
-    if (origin && getAllowedOrigins(env).has(origin)) {
+    if (origin && getAllowedOrigins(request, env).has(origin)) {
         return { "Access-Control-Allow-Origin": origin };
     }
     return {};

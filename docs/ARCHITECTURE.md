@@ -312,6 +312,7 @@ iplay/
 │   ├── tmdb.js             # TMDB search, detail and person lookups
 │   ├── douban.js           # Douban enrichment and block circuit
 │   ├── resources.js        # Quark resource search (By669, WPZY, 醉都音)
+│   ├── related-titles.js   # Tells a work from spin-offs and films that share its name
 │   ├── poster.js           # Poster lookup
 │   ├── wiki.js             # Chinese Wikipedia summaries
 │   └── telegram.js         # Telegram bot (webhook, cards, resource paging)

@@ -1,25 +1,25 @@
-import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.1.1';
+import { TmdbAPI, DoubanAPI, WikiAPI, ResourceAPI, PosterAPI } from './api.js?v=1.2.0';
 import {
     calculateRecommendationScore,
     getPreferenceSettings,
     normalizeGenres,
     resetPreferenceWeights,
     savePreferenceWeights
-} from './scorer.js?v=1.1.1';
-import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.1.1';
-import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.1.1';
-import { RELEASE_VERSION } from './release.js?v=1.1.1';
-import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.1.1';
+} from './scorer.js?v=1.2.0';
+import { copyQuarkShare, formatQuarkCopyText, quarkPasscodeEntry, quarkShareId, QUARK_CHECK_REQUEST_SIZE } from './quark.js?v=1.2.0';
+import { describeLanguage, formatCount, formatRating, toFiniteNumber } from './format.js?v=1.2.0';
+import { RELEASE_VERSION } from './release.js?v=1.2.0';
+import { DEFAULT_AMBIENT, pickAmbientColor } from './ambient.js?v=1.2.0';
 import {
     findExactMatch,
     getTmdbCandidateSeason,
     pickBestTmdbMatch,
     rankTmdbCandidates,
     shouldConfirmTmdbCandidate
-} from './match.js?v=1.1.1';
-import { formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from './seasons.js?v=1.1.1';
-import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.1.1';
-import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.1.1';
+} from './match.js?v=1.2.0';
+import { formatReleaseProgress, formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from './seasons.js?v=1.2.0';
+import { mergeResourceState, newResourceUrls, rankResourceLinks, reconcileResourceShares, resourceQueryKey, selectResourceShares } from './resources.js?v=1.2.0';
+import { createResourceHistory, OPENED_LINKS_KEY, OPENED_LINK_COUNTS_KEY, STARRED_LINKS_KEY, INVALID_LINKS_KEY } from './resource-history.js?v=1.2.0';
 
 document.getElementById('releaseVersion')?.append(`v${RELEASE_VERSION}`);
 // The font stylesheet loads as print media so it never blocks rendering. The
@@ -321,12 +321,14 @@ function createActorCreditCard(credit, query, searchId, searchOptions) {
 
     button.appendChild(image);
     button.appendChild(content);
-    button.addEventListener('click', () => {
-        void loadCandidateDetails(credit, query, searchId, searchOptions).catch(error => {
-            if (error?.name !== 'AbortError') showSearchError(error, query, searchId);
-        });
-    });
+    button.addEventListener('click', () => openCredit(credit, query, searchId, searchOptions));
     return button;
+}
+
+function openCredit(credit, query, searchId, searchOptions) {
+    void loadCandidateDetails(credit, query, searchId, searchOptions).catch(error => {
+        if (error?.name !== 'AbortError') showSearchError(error, query, searchId);
+    });
 }
 
 function updateActorFilterControls() {
@@ -379,8 +381,7 @@ function renderActorCreditList(newCredits = null) {
     }
     const credits = append ? newCredits : state.loadedCredits;
     if (!append && !state.mediaType && state.sort !== 'rating') {
-        const picks = credits.filter(item => item.tmdbVotes >= 100 && item.tmdbRating >= 7 && !/^(Self|Archival Footage)/i.test(item.character || ''))
-            .sort((a, b) => b.tmdbRating - a.tmdbRating || b.tmdbVotes - a.tmdbVotes).slice(0, 4);
+        const picks = state.highlights;
         if (picks.length >= 2) {
             const highlights = document.createElement('div');
             highlights.className = 'actor-picks';
@@ -391,7 +392,7 @@ function renderActorCreditList(newCredits = null) {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.textContent = item.title || item.originalTitle || '未命名条目';
-                button.onclick = () => els.actorCreditList.querySelector(`[data-media-id="${Number(item.id)}"][data-media-type="${item.mediaType === 'tv' ? 'tv' : 'movie'}"]`)?.click();
+                button.onclick = () => openCredit(item, state.query, state.searchId, state.searchOptions);
                 highlights.append(button);
             }
             els.actorCreditList.append(highlights);
@@ -536,6 +537,7 @@ function renderActorResults(personResult, query, searchId, searchOptions, { hist
             movie: credits.filter(credit => credit.mediaType === 'movie').length
         },
         mediaType: '',
+        highlights: (Array.isArray(personResult?.highlights) ? personResult.highlights : []).filter(item => item?.id && item.mediaType),
         loadedCredits: credits,
         loading: false,
         retryRequest: null
@@ -1294,12 +1296,16 @@ function renderTmdbProfile(viewModel) {
     const seasonTotals = detail.mediaType === 'tv' ? formatSeasonTotals(detail.totalSeasons, detail.totalEpisodes) : '';
     const seasonEpisodes = detail.mediaType === 'tv' ? formatSeasonEpisodeCounts(detail.seasons) : '';
 
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+    const releaseProgress = formatReleaseProgress(detail, today);
     const originalTitle = detail.originalTitle || candidate.originalTitle;
     const imdbId = typeof detail.imdbId === 'string' && /^tt\d{1,10}$/.test(detail.imdbId) ? detail.imdbId : null;
     const facts = [
         directors.length > 0 ? { label: '导演', value: directors, span: directors.length > 2 ? 2 : 1 } : null,
         writers.length > 0 ? { label: '编剧', value: writers, span: writers.length > 2 ? 2 : 1 } : null,
         originalTitle && originalTitle !== vm.title ? { label: '原名', value: originalTitle, span: 2 } : null,
+        releaseProgress ? { label: detail.mediaType === 'tv' ? '更新进度' : '上映日期', value: releaseProgress, span: 2 } : null,
         seasonTotals ? { label: '季 / 集', value: seasonTotals } : null,
         detail.runtime ? { label: detail.mediaType === 'tv' ? '单集片长' : '片长', value: `${detail.runtime} 分钟` } : null,
         detail.status ? { label: '状态', value: TMDB_STATUS_LABELS[detail.status] || detail.status } : null,

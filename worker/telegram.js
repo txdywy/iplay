@@ -5,7 +5,7 @@
  */
 
 import { calculateRecommendationScore, getRecommendationLabel, normalizeGenres } from '../js/scorer.js';
-import { formatSeasonEpisodeCounts, formatSeasonTotals } from '../js/seasons.js';
+import { formatReleaseProgress, formatSeasonEpisodeCounts, formatSeasonTotals, matchSeason } from '../js/seasons.js';
 import { getTmdbCandidateSeason, pickBestTmdbMatch, rankTmdbCandidates, shouldConfirmTmdbCandidate } from '../js/match.js';
 import {
     MAX_QUERY_LENGTH,
@@ -621,6 +621,9 @@ async function handleCallbackQuery(query, env, ctx) {
     if (!message?.chat?.id || !userId || data === "noop") return answer();
     const chat = createChat(env, message);
     const [action, ...args] = data.split("|");
+    // A trailing "s2" carries the season picked on the card through the lists.
+    const season = Number(/^s([1-9]\d?)$/.exec(args.at(-1) || "")?.[1]) || null;
+    if (season) args.pop();
     // A photo card cannot be edited into a text page. Buttons that page a text
     // message post a new one when pressed on a card (cards sent by older releases).
     const editableId = typeof message.text === "string" ? message.message_id : null;
@@ -643,32 +646,32 @@ async function handleCallbackQuery(query, env, ctx) {
                 return await sendDetailCard(chat, env, ctx, args[0], args[1], args[2] ? Number(args[2]) : null);
             case "ro":
                 await answer("正在扫描资源，通常需要 5–15 秒…");
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: null, startedAt });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: null, season, startedAt });
             case "rf":
                 await answer("正在重新扫描…");
-                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, startedAt });
+                return await showQuarkPage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, season, startedAt });
             case "r":
                 await answer();
                 return await showQuarkPage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0,
-                    { messageId: editableId, cacheOnly: true, fromAggregate: args[3] === "g", startedAt });
+                    { messageId: editableId, cacheOnly: true, fromAggregate: args[3] === "g", season, startedAt });
             case "rp":
                 await answer();
-                return await showPostPage(chat, env, ctx, editableId, args);
+                return await showPostPage(chat, env, ctx, editableId, args, season);
             case "go":
                 await answer("正在聚合搜索并逐条核验，通常需要 10–20 秒…");
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: null, startedAt });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: null, season, startedAt });
             case "gc":
                 await answer("正在继续核验…");
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, resume: true, startedAt });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, resume: true, season, startedAt });
             case "gf":
                 await answer("正在重新搜索并核验…");
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, startedAt });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], 0, { messageId: editableId, refresh: true, season, startedAt });
             case "g":
                 await answer();
-                return await showAggregatePage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true, startedAt });
+                return await showAggregatePage(chat, env, ctx, args[0], args[1], Number(args[2]) || 0, { messageId: editableId, cacheOnly: true, season, startedAt });
             case "w":
                 await answer();
-                return await sendSynopsis(chat, env, ctx, args[0], args[1]);
+                return await sendSynopsis(chat, env, ctx, args[0], args[1], season);
             case "ss":
                 await answer();
                 return await sendSeasons(chat, env, ctx, args[0]);
@@ -792,16 +795,37 @@ export function buildDetailCaption(detail, season = null, { hasWiki = false } = 
         if (selected) lines.push(`🗂 第 ${season} 季：${selected.episodeCount ?? "待定"} 集${totals ? `（${escapeHtml(totals)}）` : ""}`);
         else if (totals) lines.push(`🗂 ${escapeHtml(totals)}`);
     }
+    // The day in China, where the bot's readers are.
+    const progress = formatReleaseProgress(detail, new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" }));
+    if (progress) lines.push(`📅 ${escapeHtml(progress)}`);
     const head = lines.filter(Boolean).join("\n");
     const summary = String(detail.summary || "").trim();
     const room = CAPTION_LIMIT - [...head].length - 4;
     return summary && room > 40 ? `${head}\n\n${escapeHtml(truncate(summary, Math.min(room, 360)))}` : head;
 }
 
+// The season someone picked travels with the work through its follow-up lists.
+function withSeason(detail, season) {
+    return season && detail.mediaType === "tv" ? { ...detail, season } : detail;
+}
+
+function seasonTag(detail) {
+    return detail.season ? [`s${detail.season}`] : [];
+}
+
+// Shares that name the picked season first, those that only name others last.
+function preferSeason(items, detail, readTexts) {
+    if (!detail.season) return items;
+    const titles = [detail.title, detail.originalTitle].filter(Boolean);
+    return items.map(item => ({ item, rank: matchSeason(readTexts(item), detail.season, titles) }))
+        .sort((left, right) => right.rank - left.rank).map(({ item }) => item);
+}
+
 export function buildDetailKeyboard(detail, season = null) {
+    detail = withSeason(detail, season);
     const rows = [
-        [button("🔍 夸克资源", "ro", detail.mediaType, detail.id), button("🌐 聚合搜索", "go", detail.mediaType, detail.id)],
-        [button("📖 完整简介", "w", detail.mediaType, detail.id),
+        [button("🔍 夸克资源", "ro", detail.mediaType, detail.id, ...seasonTag(detail)), button("🌐 聚合搜索", "go", detail.mediaType, detail.id, ...seasonTag(detail))],
+        [button("📖 完整简介", "w", detail.mediaType, detail.id, ...seasonTag(detail)),
             ...(detail.mediaType === "tv" && detail.seasons?.length ? [button("🗂 分季", "ss", detail.id)] : [])],
         (detail.castDetails || []).filter(person => person.id).slice(0, CAST_BUTTONS)
             .map(person => button(`👤 ${truncate(person.name, 12)}`, "ao", person.id)),
@@ -877,14 +901,14 @@ function getWikiSummary(env, ctx, detail) {
 function followUpKeyboard(detail, extraRows = []) {
     return keyboard([
         ...extraRows,
-        [button("🔍 夸克资源", "ro", detail.mediaType, detail.id), button("🌐 聚合搜索", "go", detail.mediaType, detail.id)],
-        [button("↩ 详情卡片", "d", detail.mediaType, detail.id, "")]
+        [button("🔍 夸克资源", "ro", detail.mediaType, detail.id, ...seasonTag(detail)), button("🌐 聚合搜索", "go", detail.mediaType, detail.id, ...seasonTag(detail))],
+        [button("↩ 详情卡片", "d", detail.mediaType, detail.id, detail.season || "")]
     ]);
 }
 
-async function sendSynopsis(chat, env, ctx, mediaType, id) {
+async function sendSynopsis(chat, env, ctx, mediaType, id, season = null) {
     chat.typing();
-    const detail = await getDetail(env, ctx, mediaType, id);
+    const detail = withSeason(await getDetail(env, ctx, mediaType, id), season);
     const wiki = await getWikiSummary(env, ctx, detail);
     const text = typeof wiki?.extract === "string" && wiki.extract.trim() ? wiki.extract.trim() : String(detail.summary || "").trim();
     const source = wiki?.extract ? "中文 Wikipedia" : "TMDB";
@@ -919,7 +943,7 @@ function describeResourceProviders(meta) {
 }
 
 function resourceHeader(detail, label) {
-    return `<b>${escapeTruncated(detailTitle(detail), 300)}</b>${detail.year ? ` (${escapeHtml(detail.year)})` : ""} · ${label}`;
+    return `<b>${escapeTruncated(detailTitle(detail), 300)}</b>${detail.year ? ` (${escapeHtml(detail.year)})` : ""} · ${label}${detail.season ? `（第 ${detail.season} 季优先）` : ""}`;
 }
 
 function collectPosts(result) {
@@ -969,7 +993,8 @@ function pageFrom(pages, requested) {
 }
 
 export function buildQuarkPage(detail, result, page, { stale = false } = {}) {
-    const items = Array.isArray(result?.quarkUrls) ? result.quarkUrls.filter(item => safeHttpUrl(item?.url)) : [];
+    const items = preferSeason(Array.isArray(result?.quarkUrls) ? result.quarkUrls.filter(item => safeHttpUrl(item?.url)) : [],
+        detail, item => [item.title, item.sourceTitle]);
     const posts = collectPosts(result);
     const lines = [resourceHeader(detail, "夸克资源")];
     if (items.length) lines.push(`共 ${items.length} 个分享链接`);
@@ -1003,10 +1028,10 @@ export function buildQuarkPage(detail, result, page, { stale = false } = {}) {
 
     const markup = keyboard([
         ...copyRows,
-        paginationRow(current, totalPages, next => callbackData("r", detail.mediaType, detail.id, next)),
-        [button("🔄 重新扫描", "rf", detail.mediaType, detail.id),
-            ...(posts.length ? [button(`📄 资源帖 (${posts.length})`, "rp", detail.mediaType, detail.id, 0)] : [])],
-        [button("🌐 聚合搜索（已核验）", "go", detail.mediaType, detail.id)]
+        paginationRow(current, totalPages, next => callbackData("r", detail.mediaType, detail.id, next, ...seasonTag(detail))),
+        [button("🔄 重新扫描", "rf", detail.mediaType, detail.id, ...seasonTag(detail)),
+            ...(posts.length ? [button(`📄 资源帖 (${posts.length})`, "rp", detail.mediaType, detail.id, 0, ...seasonTag(detail))] : [])],
+        [button("🌐 聚合搜索（已核验）", "go", detail.mediaType, detail.id, ...seasonTag(detail))]
     ]);
     return { text: lines.join("\n"), markup };
 }
@@ -1016,11 +1041,11 @@ export function buildQuarkPage(detail, result, page, { stale = false } = {}) {
  * otherwise that message is edited in place (paging, rescans, back from posts).
  */
 function resourceRetryKeyboard(detail) {
-    return keyboard([[button("🔄 重新扫描", "rf", detail.mediaType, detail.id)]]);
+    return keyboard([[button("🔄 重新扫描", "rf", detail.mediaType, detail.id, ...seasonTag(detail))]]);
 }
 
-async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false, fromAggregate = false, startedAt = Date.now() } = {}) {
-    const detail = await getDetail(env, ctx, mediaType, id);
+async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, cacheOnly = false, fromAggregate = false, season = null, startedAt = Date.now() } = {}) {
+    const detail = withSeason(await getDetail(env, ctx, mediaType, id), season);
     // Every state of the message keeps a rescan button: if the Worker is cut
     // off mid-scan, the placeholder must not become a dead end.
     const retryMarkup = resourceRetryKeyboard(detail);
@@ -1046,8 +1071,8 @@ async function showQuarkPage(chat, env, ctx, mediaType, id, page, { messageId = 
             // A cache read may come from the aggregate list before any Quark
             // scan ran: say so, and keep the way back to that list.
             return await show(`${resourceHeader(detail, "夸克资源")}\n\n还没有夸克扫描结果，或结果已过期。`, keyboard([[
-                button("🔍 扫描夸克资源", "rf", detail.mediaType, detail.id),
-                ...(fromAggregate ? [button("🔙 聚合结果", "g", detail.mediaType, detail.id, 0)] : [])
+                button("🔍 扫描夸克资源", "rf", detail.mediaType, detail.id, ...seasonTag(detail)),
+                ...(fromAggregate ? [button("🔙 聚合结果", "g", detail.mediaType, detail.id, 0, ...seasonTag(detail))] : [])
             ]]));
         }
         const stale = response.headers.get("X-iPlay-Stale") === "1";
@@ -1078,7 +1103,8 @@ function aggregateSourceLabel(source) {
  * only reachable shares are listed, with the passcode check and what is inside.
  */
 export function buildAggregatePage(detail, data, page) {
-    const items = Array.isArray(data?.results) ? data.results.filter(item => safeHttpUrl(item?.url)) : [];
+    const items = preferSeason(Array.isArray(data?.results) ? data.results.filter(item => safeHttpUrl(item?.url)) : [],
+        detail, item => [item.shareTitle, item.title, (item.entries || []).map(entry => entry?.name).join(" / ")]);
     const meta = data?.meta || {};
     const lines = [resourceHeader(detail, "聚合搜索")];
     const available = meta.available ?? items.filter(item => item.status === "available").length;
@@ -1123,11 +1149,11 @@ export function buildAggregatePage(detail, data, page) {
     const more = Number(meta.unchecked) > 0 || Number(meta.unknown) > 0 || Number(meta.contentPending) > 0;
     const markup = keyboard([
         ...copyRows,
-        paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next)),
+        paginationRow(current, totalPages, next => callbackData("g", detail.mediaType, detail.id, next, ...seasonTag(detail))),
         [button(more ? "🔄 继续核验" : sourcesPending ? "🔄 重试聚合来源" : "🔄 重新搜索",
-            more || sourcesPending ? "gc" : "gf", detail.mediaType, detail.id),
+            more || sourcesPending ? "gc" : "gf", detail.mediaType, detail.id, ...seasonTag(detail)),
             // The trailing "g" marks a back press from this list (see showQuarkPage).
-            button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g")]
+            button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, "g", ...seasonTag(detail))]
     ]);
     return { text: lines.join("\n"), markup };
 }
@@ -1135,12 +1161,12 @@ export function buildAggregatePage(detail, data, page) {
 // Placeholder, failure and expiry states have no aggregate list to return to,
 // so only buildAggregatePage marks its back press with the trailing "g".
 function aggregateRetryKeyboard(detail) {
-    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]]);
+    return keyboard([[button("🔄 重新搜索", "gf", detail.mediaType, detail.id, ...seasonTag(detail)), button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, ...seasonTag(detail))]]);
 }
 
 // Opened from a card it posts a message; paging and re-checks edit that message.
-async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, resume = false, cacheOnly = false, startedAt = Date.now() } = {}) {
-    const detail = await getDetail(env, ctx, mediaType, id);
+async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageId = null, refresh = false, resume = false, cacheOnly = false, season = null, startedAt = Date.now() } = {}) {
+    const detail = withSeason(await getDetail(env, ctx, mediaType, id), season);
     const header = resourceHeader(detail, "聚合搜索");
     const retryMarkup = aggregateRetryKeyboard(detail);
     let targetId = messageId;
@@ -1182,7 +1208,7 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
         }
         const data = await readHandler(response);
         if (data?.enabled === false) {
-            return await show(`${header}\n\n聚合搜索未启用。`, keyboard([[button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]]));
+            return await show(`${header}\n\n聚合搜索未启用。`, keyboard([[button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, ...seasonTag(detail))]]));
         }
         const { text, markup } = buildAggregatePage(detail, data, page);
         return await show(text, markup);
@@ -1194,7 +1220,7 @@ async function showAggregatePage(chat, env, ctx, mediaType, id, page, { messageI
 }
 
 export function buildPostPage(detail, result, page) {
-    const posts = collectPosts(result);
+    const posts = preferSeason(collectPosts(result), detail, post => [post.title]);
     const lines = [resourceHeader(detail, `资源帖（${posts.length}）`)];
     if (!posts.length) lines.push("", "暂无资源帖。");
     const pages = packTelegramPages(posts, lines, POST_PAGE_SIZE, (post, number, compact) => {
@@ -1204,16 +1230,16 @@ export function buildPostPage(detail, result, page) {
     const { current, totalPages, entries } = pageFrom(pages, page);
     for (const { block } of entries) lines.push("", ...block);
     const markup = keyboard([
-        paginationRow(current, totalPages, next => callbackData("rp", detail.mediaType, detail.id, next)),
-        [button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0)]
+        paginationRow(current, totalPages, next => callbackData("rp", detail.mediaType, detail.id, next, ...seasonTag(detail))),
+        [button("🔙 夸克链接", "r", detail.mediaType, detail.id, 0, ...seasonTag(detail))]
     ]);
     return { text: lines.join("\n"), markup };
 }
 
 // The resource message switches between Quark links and forum posts in place.
-async function showPostPage(chat, env, ctx, messageId, args) {
+async function showPostPage(chat, env, ctx, messageId, args, season = null) {
     const [mediaType, id, pageText] = args;
-    const detail = await getDetail(env, ctx, mediaType, id);
+    const detail = withSeason(await getDetail(env, ctx, mediaType, id), season);
     const response = await getResources(env, ctx, detail, { cacheOnly: true });
     const show = (text, markup) => messageId ? chat.edit(messageId, text, markup) : chat.send(text, markup);
     if (response.status === 410) {

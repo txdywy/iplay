@@ -1,8 +1,8 @@
 /**
  * API 请求封装 - Cloudflare Worker 版本
  */
-import { RELEASE_VERSION } from './release.js?v=1.1.1';
-import { rememberPasscodeProofs } from './quark.js?v=1.1.1';
+import { RELEASE_VERSION } from './release.js?v=1.2.0';
+import { rememberPasscodeProofs } from './quark.js?v=1.2.0';
 
 const API_BASE = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
     ? 'http://localhost:8787'

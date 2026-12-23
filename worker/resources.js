@@ -44,9 +44,12 @@ import {
 import {
     TMDB_DETAIL_APPEND,
     fetchTmdbJson,
+    fetchTmdbSearch,
     getTmdbAuth,
+    readTmdbAlternativeTitles,
     validatePersonMediaType
 } from './tmdb.js';
+import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, readSeasonTitles } from './related-titles.js';
 
 const RESOURCE_TIMEOUT_MS = 5000;
 
@@ -462,7 +465,9 @@ const RESOURCE_QUALITY_SUFFIX_PATTERN = /^(?:hdr|uhd|hd|bd|web|dv|4k|8k|1080|216
 // such as "4.5G" is a size, unless what follows the dot is a year.
 const MOVIE_NUMBER_SUFFIX_PATTERN = /^[\s:：.·・_《》「」『』(（)）[\]【】–—-]*(?:第(?:[2-9]|[1-9]\d|[二三四五六七八九十]+)[部卷篇]|(?:[2-9]|[1-9]\d|i{2,3}|iv)(?:(?=国语|粤语|中字|双语|高清|蓝光|修复)|(?![\p{L}\p{N}]|\.(?!(?:19|20)\d{2}(?!\d))\d)))/u;
 
-export function createResourceTitleMatcher(names, mediaType = null) {
+// `related` holds what spin-offs and films add to this work's name (see
+// related-titles.js): a post that names one of them first is about that one.
+export function createResourceTitleMatcher(names, mediaType = null, { related = [], seasons = [], releaseYear = "" } = {}) {
     const allNames = Array.isArray(names) ? names : [names];
     // Only next to a Chinese name, which such a post would normally carry too.
     const hasHanName = allNames.some(name => /\p{Script=Han}/u.test(String(name || "")));
@@ -472,37 +477,48 @@ export function createResourceTitleMatcher(names, mediaType = null) {
     })).filter(({ pattern }) => pattern);
     if (patterns.length === 0) return () => false;
     const isWord = char => /[\p{L}\p{N}]/u.test(char || "");
-    const matches = title => {
+    const findRelated = createRelatedWorkFinder(allNames, related);
+    const judge = title => {
         const text = String(title || "").normalize("NFKC").toLowerCase();
+        const relatedAt = findRelated(text);
+        let related = relatedAt >= 0;
         // Lazy matches and bounded context: notes run to thousands of
         // characters, and the prefix and suffix rules only look a few
         // characters either side (the longest prefix word is three).
         for (const { pattern, singleLatinWord } of patterns) for (const match of text.matchAll(pattern)) {
             const before = text.slice(Math.max(0, match.index - 8), match.index);
             const end = match.index + match[0].length;
-            const after = text.slice(end, end + 64);
+            const after = text.slice(end, end + 96);
+            if (relatedAt >= 0 && relatedAt <= match.index) continue;
             const previous = Array.from(before).at(-1);
             const next = Array.from(after)[0];
             const leftOk = !isWord(previous) || (/\p{N}/u.test(previous) && !/\p{N}/u.test(match[0][0]))
                 || RESOURCE_TITLE_PREFIX_PATTERN.test(before);
             if (!leftOk) continue;
             if (mediaType === "movie" && MOVIE_NUMBER_SUFFIX_PATTERN.test(after)) continue;
+            if (mediaType === "tv" && namesDatedFilm(after, text, releaseYear, seasons)) {
+                related = true;
+                continue;
+            }
             if (singleLatinWord) {
                 const following = after.match(/^[\s._-]+(\p{Script=Latin}[\p{L}\p{N}.]*)/u)?.[1];
                 if (following && !LATIN_RELEASE_WORD_PATTERN.test(following)) continue;
             }
-            if (!isWord(next)) return true;
-            if (mediaType === "tv" && RESOURCE_SEASON_SUFFIX_PATTERN.test(after)) return true;
-            if (/\p{Script=Han}/u.test(match[0].at(-1)) && RESOURCE_QUALITY_SUFFIX_PATTERN.test(after)) return true;
+            if (!isWord(next)) return "match";
+            if (mediaType === "tv" && RESOURCE_SEASON_SUFFIX_PATTERN.test(after)) return "match";
+            if (/\p{Script=Han}/u.test(match[0].at(-1)) && RESOURCE_QUALITY_SUFFIX_PATTERN.test(after)) return "match";
             if (/\p{N}/u.test(next)) {
                 // "狂飙2023" carries a year; "流浪地球2" is a sequel.
-                if (/^(?:19|20)\d{2}(?!\d)/u.test(after) || /^(?:4k|8k|1080|2160|720)/u.test(after)) return true;
+                if (/^(?:19|20)\d{2}(?!\d)/u.test(after) || /^(?:4k|8k|1080|2160|720)/u.test(after)) return "match";
                 continue;
             }
-            if (/\p{Script=Han}/u.test(next) && RESOURCE_TITLE_SUFFIX_PATTERN.test(after)) return true;
+            if (/\p{Script=Han}/u.test(next) && RESOURCE_TITLE_SUFFIX_PATTERN.test(after)) return "match";
         }
-        return false;
+        return related ? "related" : "none";
     };
+    const matches = title => judge(title) === "match";
+    // Names a spin-off or film of the same name, and not this work.
+    matches.namesRelated = title => judge(title) === "related";
     // The year check needs the names too: see resourceTitleHasYear.
     matches.names = allNames;
     return matches;
@@ -510,8 +526,8 @@ export function createResourceTitleMatcher(names, mediaType = null) {
 
 // A resource post must name the work and be the work: "【有声书】庆余年" and
 // "【游戏资源】庆余年" name it but hold something else.
-export function createResourceWorkMatcher(names, mediaType = null) {
-    const matchesTitle = createResourceTitleMatcher(names, mediaType);
+export function createResourceWorkMatcher(names, mediaType = null, options = {}) {
+    const matchesTitle = createResourceTitleMatcher(names, mediaType, options);
     const isNonVideo = createNonVideoCheck(names);
     const matches = title => matchesTitle(title) && !isNonVideo(title);
     matches.names = matchesTitle.names;
@@ -1249,30 +1265,24 @@ const RESOURCE_ALIAS_TIMEOUT_MS = 3000;
 
 const RESOURCE_MAX_ALIASES = 8;
 
-const RESOURCE_ALIAS_REGIONS = new Set(["CN", "TW", "HK", "MO", "SG", "US", "GB"]);
-
 // Forum posts may name a work by its original or regional title ("哪吒2",
-// "駭客任務", "The Matrix"). Names come from TMDB for the selected identity;
-// the lookup is cached and bounded so it never delays the provider searches.
-export async function getResourceTitleAliases(query, identity, env, ctx) {
-    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return [];
-    const deadline = createDeadline(RESOURCE_ALIAS_TIMEOUT_MS);
-    const path = `/${identity.mediaType}/${identity.id}`;
-    const [detail, alternatives] = await Promise.allSettled([
-        // Same request as the detail page, so it is normally a cache hit.
-        fetchTmdbJson(path, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND }, env, ctx, { deadline, retries: 1, backup: false }),
-        fetchTmdbJson(`${path}/alternative_titles`, {}, env, ctx, { deadline, retries: 1, backup: false })
+// "駭客任務", "The Matrix"), and posts about its spin-offs start with the same
+// name. Both come from TMDB for the selected identity; the lookups are cached
+// and bounded so they never delay the provider searches.
+export async function getResourceTitleContext(query, identity, env, ctx) {
+    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return { aliases: [], related: [], seasons: [] };
+    const options = { deadline: createDeadline(RESOURCE_ALIAS_TIMEOUT_MS), retries: 1, backup: false };
+    const [detailResult, searchResult] = await Promise.allSettled([
+        // The same requests as the detail page and the search before it, so
+        // both are normally cache hits.
+        fetchTmdbJson(`/${identity.mediaType}/${identity.id}`, { language: "zh-CN", append_to_response: TMDB_DETAIL_APPEND }, env, ctx, options),
+        fetchTmdbSearch(query, "zh-CN", env, ctx, options)
     ]);
-    const names = [];
-    if (detail.status === "fulfilled") {
-        names.push(detail.value.title, detail.value.name, detail.value.original_title, detail.value.original_name);
-    }
-    if (alternatives.status === "fulfilled") {
-        const list = alternatives.value?.titles || alternatives.value?.results;
-        for (const item of Array.isArray(list) ? list : []) {
-            if (RESOURCE_ALIAS_REGIONS.has(item?.iso_3166_1)) names.push(item.title);
-        }
-    }
+    const detail = detailResult.status === "fulfilled" ? detailResult.value : null;
+    const names = detail ? [
+        detail.title, detail.name, detail.original_title, detail.original_name,
+        ...readTmdbAlternativeTitles(detail.alternative_titles).map(item => item.title)
+    ] : [];
     const seen = new Set([compactSearchText(query)]);
     const aliases = [];
     for (const name of names) {
@@ -1284,7 +1294,10 @@ export async function getResourceTitleAliases(query, identity, env, ctx) {
         aliases.push(name.trim());
         if (aliases.length >= RESOURCE_MAX_ALIASES) break;
     }
-    return aliases;
+    // Without the work's own names, one of them could pass for a spin-off's.
+    const related = detail ? collectRelatedAdditions([query, ...names.filter(name => typeof name === "string")], detail,
+        searchResult.status === "fulfilled" ? searchResult.value.results : [], identity.mediaType) : [];
+    return { aliases, related, seasons: readSeasonTitles(detail) };
 }
 
 async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, cacheOnly = false, wpzySession, identity = {}, env = {}, sessionState, generation, deadline = createDeadline(RESOURCE_TOTAL_TIMEOUT_MS) } = {}) {
@@ -1293,7 +1306,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     query = queryCheck.value;
 
     const channelEnabled = env.QUARK_CHANNEL_SEARCH === "1";
-    const keyForGeneration = epoch => new Request(`https://resource-search-v20-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
+    const keyForGeneration = epoch => new Request(`https://resource-search-v21-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
     let cacheKey = keyForGeneration(generation);
     const invalidateSession = () => sessionState(generation, true).catch(async error => {
         logEvent("warn", "wpzy_cache_revocation_failed", { error: logErrorMessage(error) });
@@ -1326,9 +1339,9 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     try {
         // Search by title only; each provider verifies the year in its titles
         // and accepts the work's aliases once it has its own response.
-        const titleMatcher = getResourceTitleAliases(query, identity, env, ctx)
-            .catch(() => [])
-            .then(aliases => createResourceWorkMatcher([query, ...aliases], identity.mediaType));
+        const titleMatcher = getResourceTitleContext(query, identity, env, ctx)
+            .catch(() => ({ aliases: [], related: [], seasons: [] }))
+            .then(({ aliases, related, seasons }) => createResourceWorkMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year }));
         // WPZY's search can take its whole timeout. Its pending request, and the
         // session work after a login failure, hold one of the detail slots so
         // early detail requests never exceed the connection limit.
