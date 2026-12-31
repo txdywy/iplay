@@ -131,11 +131,13 @@ curl "https://iplayw.hackx64.eu.org/api/tmdb/search?q=流浪地球"
 
 **实现说明：** Worker 会先以 `zh-CN` 进行多类型搜索，并对输入做 Unicode 规范化、季数/年份/发行组噪声拆解、媒体类型识别和标题变体生成。结果按匹配分数优先、评价数和热度次之排序；低置信度时会在总预算约 11 秒、最多 6 次 TMDB 请求内依次尝试 `en-US`、电影/电视剧定向搜索和年份过滤。输入为 IMDb `tt...` 时直接调用 TMDB `/find`；中文查询仍无可靠匹配时，最多从豆瓣建议接口提取 2 个别名再回查 TMDB。低于自动匹配阈值的候选不会返回给前端，避免把热门但不相关的条目误当成结果。
 
+「大电影」「剧场版」「电影版」「电影」「映画」「the movie」等词表示要找电影，查询时会去掉。形如「chiikawa 大电影 海岛篇」的查询，如果整句和去掉类型词后都没有可靠匹配，会只用作品名（`chiikawa`）再查一次，返回的候选 `matchMethod` 为 `series-name`、匹配分不超过 `0.85`（`medium`），由用户确认；片名或简介提到篇名的候选加 `0.05`。作品名恰好是演员姓名时不走这条路径。
+
 已确认的完整片名优先于其中的类型词：`The Truman Show 1998`、`The TV Set 2006`、`电影少女2018` 不会因片名中的 Show、TV 或“电影”被错误限定媒体类型。片名之外的年份和类型指令仍生效，例如 `The Truman Show 1998 movie` 只搜索对应电影；错误年份降低匹配置信度。多个可解释片名同时出现时优先最长名称，去掉类型词得到的短名称不自动视为另一作品的精确别名。
 
 片名后的「动画片」和「动画版」会按 TMDB 动画类型筛选电影及剧集。完整片名的精确匹配仍优先于后缀解析。
 
-`matchScore` 范围为 `0-1`，综合标题精确/包含/编辑距离、年份和媒体类型；`matchConfidence` 为 `high`、`medium` 或 `low`。`searchMeta.strategy` 可为 `direct`、`normalized`、`typed`、`external-id` 、`douban-alias` 或 `season-alias`，便于诊断本次命中的路径。
+`matchScore` 范围为 `0-1`，综合标题精确/包含/编辑距离、年份和媒体类型；`matchConfidence` 为 `high`、`medium` 或 `low`。`searchMeta.strategy` 可为 `direct`、`normalized`、`typed`、`external-id` 、`douban-alias`、`series-name` 或 `season-alias`，便于诊断本次命中的路径。
 
 经核实的季度别名结果可附带自己的 `season`（季号）和 `seasonYear`（该季首播年，字符串）。选中后应优先使用候选的季号；同名电影没有这些字段。原有 `year` 仍表示剧集首播年。
 
@@ -578,7 +580,7 @@ Worker 通过 Cloudflare Rate Limiting bindings 按客户端 IP 限制请求：�
 | `/api/tmdb/detail` | 24h | TMDB 原始请求 URL |
 | `/api/douban/search` | 24h；空结果 1h | `douban-search-cache.local/?q={query}` |
 | `/api/douban/detail` | 24h | `douban-detail-cache.local/?id={id}` |
-| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v22-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
+| `/api/resource` | 完整结果 12h；没有夸克链接的完整结果 30min；提供方或详情页部分失败 15min | `resource-search-v23-cache.local/?q={query}&id={id}&type={type}&year={year}&scope={loginStateHash}` |
 | `/api/poster` | 成功结果 24h；查询失败不缓存 | 有 TMDB 身份时 `poster-v7-cache.local/?id={id}&type={type}&imdb={imdb}`，否则 `poster-v7-cache.local/?title={title}&year={year}` |
 | `/api/wiki/zh` | 24h | `wiki-zh-v10-cache.local/?q={query}&type={type}&year={year}&id={id}` |
 
