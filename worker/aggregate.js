@@ -10,6 +10,7 @@ import {
     createResourceTitleMatcher, getResourceTitleContext, isValidQuarkPassword, parseQuarkUrl,
     resourceTitleHasYear, validateResourceRequest
 } from './resources.js';
+import { titleWithoutFilmPrefix } from './related-titles.js';
 
 /**
  * Aggregated Quark search: a separate module from the forum scan.
@@ -516,7 +517,7 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
         return jsonResponse({ enabled: false, results: [], meta: {} }, 200, { 'Cache-Control': 'no-store' });
     }
     const sources = getPansouSources(env);
-    const cacheKey = new Request(`https://aggregate-search-v6-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
+    const cacheKey = new Request(`https://aggregate-search-v7-cache.local/?base=${encodeURIComponent(base || '')}&src=${sources.join('+')}&q=${encodeURIComponent(query)}&id=${identity.id || ''}&type=${identity.mediaType || ''}&year=${identity.year || ''}${usePansousuo ? '&pansousuo=1' : ''}`);
     const coordinator = await openAggregateSnapshot(env?.AGGREGATE_SNAPSHOT, cacheKey.url);
     let snapshot = null;
     let revision = null;
@@ -539,9 +540,10 @@ export async function handleAggregateSearch(rawQuery, env, ctx, { refresh = fals
             const failedNames = state && Object.keys(state.providers).filter(name => state.providers[name].status !== 'ok');
             if (!state || failedNames.length) {
                 const previous = state;
+                const searchName = titleWithoutFilmPrefix(query);
                 const indexes = {
-                    ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, query, sources, deadline) } } : {}),
-                    ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(query, deadline) } } : {})
+                    ...(base ? { pansou: { key: base, fetch: () => fetchPansou(base, searchName, sources, deadline) } } : {}),
+                    ...(usePansousuo ? { pansousuo: { key: PANSOUSUO_SEARCH_URL, fetch: () => fetchPansousuo(searchName, deadline) } } : {})
                 };
                 // The alias lookup is bounded and cached; it must not delay the search.
                 // A resume already carries them; looking them up again only spends subrequests.

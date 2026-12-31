@@ -49,7 +49,7 @@ import {
     readTmdbAlternativeTitles,
     validatePersonMediaType
 } from './tmdb.js';
-import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, namesShortenedAddition, readSeasonTitles } from './related-titles.js';
+import { collectRelatedAdditions, createRelatedWorkFinder, namesDatedFilm, namesShortenedAddition, readSeasonTitles, titleWithoutFilmPrefix } from './related-titles.js';
 
 const RESOURCE_TIMEOUT_MS = 5000;
 
@@ -1277,7 +1277,9 @@ const RESOURCE_MAX_ALIASES = 8;
 // name. Both come from TMDB for the selected identity; the lookups are cached
 // and bounded so they never delay the provider searches.
 export async function getResourceTitleContext(query, identity, env, ctx) {
-    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return { aliases: [], related: [], seasons: [] };
+    const plainQuery = titleWithoutFilmPrefix(query);
+    const ownNames = plainQuery === query ? [] : [plainQuery];
+    if (!identity.id || !identity.mediaType || !getTmdbAuth(env)) return { aliases: ownNames, related: [], seasons: [] };
     const options = { deadline: createDeadline(RESOURCE_ALIAS_TIMEOUT_MS), retries: 1, backup: false };
     const [detailResult, searchResult] = await Promise.allSettled([
         // The same requests as the detail page and the search before it, so
@@ -1286,14 +1288,14 @@ export async function getResourceTitleContext(query, identity, env, ctx) {
         fetchTmdbSearch(query, "zh-CN", env, ctx, options)
     ]);
     const detail = detailResult.status === "fulfilled" ? detailResult.value : null;
-    const names = detail ? [
+    const names = [...ownNames, ...(detail ? [
         detail.title, detail.name, detail.original_title, detail.original_name,
         ...readTmdbAlternativeTitles(detail.alternative_titles).map(item => item.title)
-    ] : [];
+    ].flatMap(name => typeof name === "string" ? [name, titleWithoutFilmPrefix(name)] : []) : [])];
     const seen = new Set([compactSearchText(query)]);
     const aliases = [];
     for (const name of names) {
-        if (typeof name !== "string" || name.length > MAX_QUERY_LENGTH) continue;
+        if (name.length > MAX_QUERY_LENGTH) continue;
         const compact = compactSearchText(name);
         // Short Latin names ("F1", "Up") match too many unrelated posts.
         if (!compact || seen.has(compact) || (/^[\p{Script=Latin}\d]+$/u.test(compact) ? compact.length < 4 : compact.length < 2)) continue;
@@ -1302,7 +1304,7 @@ export async function getResourceTitleContext(query, identity, env, ctx) {
         if (aliases.length >= RESOURCE_MAX_ALIASES) break;
     }
     // Without the work's own names, one of them could pass for a spin-off's.
-    const related = detail ? collectRelatedAdditions([query, ...names.filter(name => typeof name === "string")], detail,
+    const related = detail ? collectRelatedAdditions([query, ...names], detail,
         searchResult.status === "fulfilled" ? searchResult.value.results : [], identity.mediaType) : [];
     return { aliases, related, seasons: readSeasonTitles(detail) };
 }
@@ -1313,7 +1315,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
     query = queryCheck.value;
 
     const channelEnabled = env.QUARK_CHANNEL_SEARCH === "1";
-    const keyForGeneration = epoch => new Request(`https://resource-search-v22-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
+    const keyForGeneration = epoch => new Request(`https://resource-search-v23-cache.local/?q=${encodeURIComponent(query)}&id=${identity.id || ""}&type=${identity.mediaType || ""}&year=${identity.year || ""}&scope=${wpzySession.cacheScope}${epoch ? "&generation=" + epoch : ""}${channelEnabled ? `&channels=${getQuarkChannels(env).join("+")}` : ""}`);
     let cacheKey = keyForGeneration(generation);
     const invalidateSession = () => sessionState(generation, true).catch(async error => {
         logEvent("warn", "wpzy_cache_revocation_failed", { error: logErrorMessage(error) });
@@ -1349,12 +1351,13 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         const titleMatcher = getResourceTitleContext(query, identity, env, ctx)
             .catch(() => ({ aliases: [], related: [], seasons: [] }))
             .then(({ aliases, related, seasons }) => createResourceWorkMatcher([query, ...aliases], identity.mediaType, { related, seasons, releaseYear: identity.year }));
+        const searchName = titleWithoutFilmPrefix(query);
         // WPZY's search can take its whole timeout. Its pending request, and the
         // session work after a login failure, hold one of the detail slots so
         // early detail requests never exceed the connection limit.
         const slots = createDetailSlots(deadline);
         const releaseWpzysSlot = slots.reserve();
-        const wpzysSearch = fetchWpzysResources(query, deadline, wpzySession, identity.year, identity.mediaType, titleMatcher);
+        const wpzysSearch = fetchWpzysResources(searchName, deadline, wpzySession, identity.year, identity.mediaType, titleMatcher);
         wpzysSearch.then(releaseWpzysSlot, error => {
             if (error?.resourceIssue !== "login_required") releaseWpzysSlot();
         });
@@ -1366,7 +1369,7 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
             return search.finally(() => releases.forEach(release => release()));
         };
         const started = new Map();
-        const by669Search = fetchBy669Resources(query, deadline, identity.year, identity.mediaType, titleMatcher).then(posts => {
+        const by669Search = fetchBy669Resources(searchName, deadline, identity.year, identity.mediaType, titleMatcher).then(posts => {
             const details = preferDistinctTitles(posts);
             // Whatever WPZY returns, selectResourceDetails keeps these first By669
             // threads (WPZY takes at most RESOURCE_MAX_WPZY_DETAIL_PAGES).
@@ -1378,9 +1381,9 @@ async function handleResourceSearchUncoalesced(query, ctx, { refresh = false, ca
         const channels = channelEnabled ? getQuarkChannels(env) : [];
         const [by669Result, zuidouyinResult, channelResult] = await Promise.allSettled([
             by669Search,
-            holding(1, fetchZuidouyinPosts(query, deadline, identity.year, identity.mediaType, titleMatcher)),
+            holding(1, fetchZuidouyinPosts(searchName, deadline, identity.year, identity.mediaType, titleMatcher)),
             channelEnabled ? holding(Math.min(CHANNEL_SEARCH_CONCURRENCY, channels.length),
-                fetchQuarkChannelPosts(query, deadline, identity.year, identity.mediaType, titleMatcher, channels)) : null
+                fetchQuarkChannelPosts(searchName, deadline, identity.year, identity.mediaType, titleMatcher, channels)) : null
         ]);
         const { posts: by669Posts = [], details: by669Details = [] } = by669Result.value ?? {};
         const [wpzysResult] = await Promise.allSettled([wpzysSearch]);

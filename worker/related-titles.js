@@ -26,6 +26,17 @@ const SAME_WORK_WORDS = new RegExp([
 // a long run of digits.
 const isSameWorkAddition = addition => addition.replace(SAME_WORK_WORDS, '') === '';
 
+/**
+ * "超剧场版吉伊卡哇：人鱼之岛的秘密" is posted as 吉伊卡哇：人鱼之岛的秘密. Only with
+ * a subtitle: 剧场版 紫罗兰永恒花园 without its prefix is the series.
+ */
+export function titleWithoutFilmPrefix(title) {
+    const rest = /^\s*超?(?:剧场版|劇場版|[电電]影版|映画)[\s:：]*(\S.*)$/u.exec(String(title || ''))?.[1];
+    if (!rest) return title;
+    const [name, ...subtitle] = rest.split(/[\s:：]+/u);
+    return compactSearchText(name).length >= 2 && compactSearchText(subtitle.join('')).length >= 2 ? rest.trim() : title;
+}
+
 // A name's own punctuation varies between sites ("哈利·波特" / "哈利波特").
 const INNER_GAP = '[\\p{P}\\p{S}\\s]{0,3}';
 // Between the name and the addition. "鱿鱼游戏+真人挑战赛" and

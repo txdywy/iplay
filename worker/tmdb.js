@@ -686,7 +686,15 @@ function extractSearchYear(text) {
 
 const SEARCH_RELEASE_NOISE_PATTERN = /(?:\b(?:2160p|1080p|720p|480p|4k|8k|web[- .]?(?:dl|rip)|blu?ray|brrip|dvdrip|hdtv|x26[45]|hevc|hdr10?|dolby(?:vision|atmos)?|proper|repack)\b|中字|双语|字幕|全集|完结|无删减|高清|高码)/giu;
 
-const SEARCH_NOISE_PATTERN = new RegExp(`(?:${SEARCH_RELEASE_NOISE_PATTERN.source}|\\b(?:movie|film|tv|series|show)\\b|电影|电视剧|剧集|连续剧)`, "giu");
+// What people add to a series' name when they mean its film: "柯南剧场版",
+// "chiikawa 大电影". Longer words first, so that "大电影" does not leave "大".
+const FILM_WORDS = "剧场版|劇場版|大[电電]影|[电電]影版?|映画|\\bthe\\s+(?:movie|film)\\b|\\b(?:movie|film)\\b";
+const SERIES_WORDS = "\\b(?:tv|series|show)\\b|[电電][视視][剧劇]版?|[剧劇]集|[连連][续續][剧劇]";
+const FILM_WORD_PATTERN = new RegExp(FILM_WORDS, "iu");
+const SERIES_WORD_PATTERN = new RegExp(SERIES_WORDS, "iu");
+const TYPE_WORD_PATTERN = new RegExp(`${SERIES_WORDS}|${FILM_WORDS}`, "giu");
+
+const SEARCH_NOISE_PATTERN = new RegExp(`(?:${SEARCH_RELEASE_NOISE_PATTERN.source}|${TYPE_WORD_PATTERN.source})`, "giu");
 
 const SEARCH_ANIMATION_SUFFIX = /(?:动画片|动画版)$/u;
 
@@ -709,15 +717,15 @@ function buildSearchIntent(query) {
     const originalQuery = normalizeSearchInput(query);
     const season = extractSearchSeason(originalQuery);
     const year = extractSearchYear(originalQuery);
-    const mediaType = (season.value && !season.soft) || /(?:\b(?:tv|series|show)\b|电视剧|剧集|连续剧)/iu.test(originalQuery)
+    const mediaType = (season.value && !season.soft) || SERIES_WORD_PATTERN.test(originalQuery)
         ? "tv"
-        : /(?:\b(?:movie|film)\b|电影)/iu.test(originalQuery)
+        : FILM_WORD_PATTERN.test(originalQuery)
             ? "movie"
             : null;
     // Words that implied the type, kept to recognize titles that contain them
     // ("The Truman Show", "电影世界") instead of filtering those works out.
     const typeWords = season.value && !season.soft ? []
-        : Array.from(originalQuery.matchAll(/\b(?:tv|series|show|movie|film)\b|电视剧|剧集|连续剧|电影/giu), match => match[0].toLowerCase());
+        : Array.from(originalQuery.matchAll(TYPE_WORD_PATTERN), match => match[0].toLowerCase());
     const literalTitle = cleanSearchTitle(originalQuery, season.match, year.match, { keepTypeWords: true });
     const animationTitle = literalTitle.replace(SEARCH_ANIMATION_SUFFIX, "").trim();
     const animation = Boolean(animationTitle && animationTitle !== literalTitle);
@@ -746,8 +754,23 @@ function buildSearchIntent(query) {
         typeWords,
         sequelQuery,
         animation,
+        seriesName: findSeriesName(literalTitle, cleanedTitle),
         hasCjk: hasCjkText(originalQuery)
     };
+}
+
+// "chiikawa 大电影 海岛篇" names a series and a story that no title spells out
+// that way. The series' name on its own finds the works to choose from.
+function findSeriesName(literalTitle, cleanedTitle) {
+    const split = literalTitle.match(/^(.+?)\s*(?:剧场版|劇場版|大[电電]影|[电電]影版|(?:[电電]影|映画|\bthe\s+(?:movie|film))(?=\s))\s*(.+)$/iu)
+        || cleanedTitle.match(/^(.+?)\s+(\S{1,12}[篇編])(?=\s|$)/u)
+        // Written together: "chiikawa海岛篇", and "吉伊卡哇海岛篇", where most
+        // story names have two characters.
+        || cleanedTitle.match(/^(.*[\p{Script=Latin}\p{Script=Hiragana}\p{Script=Katakana}\d])(\p{Script=Han}{1,8}[篇編])$/u)
+        || cleanedTitle.match(/^(\p{Script=Han}{3,})(\p{Script=Han}{2}[篇編])$/u);
+    const name = split ? normalizeSearchInput(split[1]) : "";
+    if (compactSearchText(name).length < 2) return null;
+    return { name, story: compactSearchText(split[2]).replace(/[篇編]$/u, "") };
 }
 
 function extractImdbIdFromQuery(query) {
@@ -765,9 +788,9 @@ function getLiteralSearchEvidence(titles, intent) {
         const index = literal.indexOf(normalized);
         if (!normalized || index < 0 || (normalized.length < 3 && normalized !== literal)) continue;
         const rest = literal.slice(0, index) + literal.slice(index + normalized.length);
-        if (rest && !/^(?:tvseries|television|series|show|tv|movies?|films?|电影|电视剧|剧集|连续剧|动画片|动画版)+$/u.test(rest)) continue;
-        const television = /tv|television|series|show|电视剧|剧集|连续剧/u.test(rest);
-        const movie = /movie|film|电影/u.test(rest);
+        if (rest && !/^(?:tvseries|television|series|show|tv|(?:the)?(?:movies?|films?)|大?[电電]影版?|剧场版|劇場版|映画|[电電][视視][剧劇]版?|[剧劇]集|[连連][续續][剧劇]|动画片|动画版)+$/u.test(rest)) continue;
+        const television = /tv|television|series|show|[电電][视視][剧劇]|[剧劇]集|[连連][续續][剧劇]/u.test(rest);
+        const movie = /movie|film|[电電]影|剧场版|劇場版|映画/u.test(rest);
         if (television && movie) continue;
         // Prefer the longest literal title before interpreting the remaining
         // type words, e.g. "电影少女" over "少女", or "Truman Show" over "Truman".
@@ -831,6 +854,14 @@ function scoreShortHanPrefix(query, candidate) {
     return title.length > prefix.length && title.startsWith(prefix) ? 0.72 + (prefix.length / title.length) * 0.24 : 0;
 }
 
+// The particles 之 and 的 come and go between translations: 人鱼岛的秘密 is
+// 人鱼之岛的秘密 on TMDB. Without them one name must hold the whole other one.
+function scoreWithoutParticles(query, candidate) {
+    const [asked, title] = [query, candidate].map(value => compactSearchText(value).replace(/(?<=\p{Script=Han})[之的](?=\p{Script=Han})/gu, ""));
+    if (Math.min(asked.length, title.length) < 4 || !hasCjkText(asked) || !(title.includes(asked) || asked.includes(title))) return 0;
+    return Math.min(0.9, scoreSearchText(asked, title));
+}
+
 // "流浪地球3" while TMDB only knows the first two films: the number asks for
 // another film (or a season), so the closest title is a suggestion.
 function asksForAnotherWork(query, titles) {
@@ -882,7 +913,8 @@ function scoreTmdbCandidate(item, intent, sourceIndex = 0, strategy = "direct", 
 
     for (const query of intent.matchQueries) {
         for (const [field, value] of [["title", title], ["originalTitle", originalTitle]]) {
-            const score = scoreText(query, value) || scoreShortHanPrefix(query, value);
+            const plain = scoreText(query, value) || scoreShortHanPrefix(query, value);
+            const score = plain >= SEARCH_ACCEPT_SCORE ? plain : Math.max(plain, scoreWithoutParticles(query, value));
             if (score > bestScore) {
                 bestScore = score;
                 bestMethod = score === 1 ? `${field}-exact` : score >= 0.72 ? `${field}-contains` : `${field}-fuzzy`;
@@ -934,6 +966,16 @@ function scoreTmdbCandidate(item, intent, sourceIndex = 0, strategy = "direct", 
     };
 }
 
+// Works found by the series' name alone are suggestions, never opened unasked.
+// Those that mention the story come first.
+function scoreSeriesNameCandidate(match, item, story) {
+    if (!match) return null;
+    const mentionsStory = story.length >= 2
+        && compactSearchText([getTmdbTitle(item), getTmdbOriginalTitle(item), item.overview].filter(Boolean).join(" ")).includes(story);
+    const score = Math.min(match.score, 0.8) + (mentionsStory ? 0.05 : 0);
+    return { ...match, score, confidence: getSearchConfidence(score), method: "series-name" };
+}
+
 function rankTmdbCandidates(entries, intent, scoreText = scoreSearchText) {
     const unique = new Map();
     let sourceIndex = 0;
@@ -945,19 +987,15 @@ function rankTmdbCandidates(entries, intent, scoreText = scoreSearchText) {
         const mediaType = getTmdbMediaType(item, entry.mediaType);
         const key = `${mediaType}:${toSafeTmdbId(item.id)}`;
         const normalizedItem = { ...item, media_type: mediaType };
-        const scoringIntent = entry.strategy === "douban-alias" && entry.query && !intent.matchQueries.includes(entry.query)
+        const scoringIntent = (entry.strategy === "douban-alias" || entry.strategy === "series-name") && entry.query && !intent.matchQueries.includes(entry.query)
             ? {
                 ...intent,
                 matchQueries: uniqueSearchValues([entry.query, ...intent.matchQueries], MAX_QUERY_LENGTH, 8)
             }
             : intent;
-        const candidate = {
-            item: normalizedItem,
-            mediaType,
-            strategy: entry.strategy || "direct",
-            sourceIndex,
-            match: entry.match || scoreTmdbCandidate(normalizedItem, scoringIntent, sourceIndex, entry.strategy || "direct", scoreText)
-        };
+        let match = entry.match || scoreTmdbCandidate(normalizedItem, scoringIntent, sourceIndex, entry.strategy || "direct", scoreText);
+        if (entry.strategy === "series-name") match = scoreSeriesNameCandidate(match, normalizedItem, intent.seriesName.story);
+        const candidate = { item: normalizedItem, mediaType, strategy: entry.strategy || "direct", sourceIndex, match };
         const existing = unique.get(key);
         // A second-language pass may be what matches ("Parasite"), but the
         // visitor reads the first, Chinese, title and summary.
@@ -1657,6 +1695,9 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
                         intent.matchQueries = uniqueSearchValues([literalMatch.title, intent.originalQuery], MAX_QUERY_LENGTH, 8);
                     }
                 }
+                // "刘德华 电影 无间道" names an actor, not a series: films about the
+                // person would not answer it.
+                if (strategy === "series-name" && findExactTmdbActor(data.results, searchQuery)) return rankTmdbCandidates(entries, intent, scoreText);
                 entries.push(...getTmdbSearchEntries(data, mediaType, strategy, null, searchQuery));
             } catch (error) {
                 lastError = error;
@@ -1771,15 +1812,26 @@ export async function handleTmdbSearch(query, env, ctx, { prefetch: allowPrefetc
         await matchAlternativeTitles();
 
         if (isLowConfidence(ranked) && !stopFallback && !stopForActor()) {
-            for (const variant of intent.variants.slice(0, 2)) {
+            // With a series' name to fall back on, spend no request on wordings
+            // that differ only in the type word or year.
+            for (const variant of intent.seriesName ? [intent.normalizedQuery] : intent.variants.slice(0, 2)) {
                 if (compactSearchText(variant) === compactSearchText(intent.originalQuery)) continue;
                 ranked = await runSearch("/search/multi", variant, "zh-CN", {}, null, "normalized");
                 if (isAccepted(ranked)) break;
             }
         }
 
-        if (isLowConfidence(ranked) && !stopFallback && !stopForActor()) {
-            ranked = await runSearch("/search/multi", intent.normalizedQuery, otherLanguage, {}, null, "normalized");
+        // Without its type word "chiikawa 电影" is a Latin name, which only the
+        // English answer spells that way.
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor() && (!intent.seriesName || hasCjkText(intent.seriesName.name))) {
+            ranked = await runSearch("/search/multi", intent.normalizedQuery,
+                intent.hasCjk && !hasCjkText(intent.normalizedQuery) ? "en-US" : otherLanguage, {}, null, "normalized");
+        }
+
+        if (isLowConfidence(ranked) && !stopFallback && !stopForActor() && intent.seriesName) {
+            const { name } = intent.seriesName;
+            ranked = await runSearch("/search/multi", name, "zh-CN", {}, null, "series-name");
+            if (isLowConfidence(ranked)) ranked = await runSearch("/search/multi", name, hasCjkText(name) ? "zh-TW" : "en-US", {}, null, "series-name");
         }
 
         if (isLowConfidence(ranked) && !stopFallback && !stopForActor() && (intent.mediaType || intent.year)) {
